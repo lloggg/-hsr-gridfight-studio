@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+/dist/
+/入画奇航配队计算器.html
+*.exe
+*.nupkg
+*.zip
+Thumbs.db
+Desktop.ini
