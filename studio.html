@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>入画奇航 · 配队计算器</title><style>/*__CSS__*/</style></head>
+<body>
+<header><div class="head"><div class="brand"><span class="logo" aria-hidden="true">✧</span><div><div class="brandline">崩坏：星穹铁道 <span>/</span> 货币战争</div><h1>入画奇航 <small>配队计算器</small></h1></div></div>
+<div class="headtools"><span class="version">国服 4.7.0</span><button id="newTeam" type="button">新建阵容</button><button id="save">导出方案</button><button id="load">导入</button><input type="file" hidden id="file" accept="application/json,.json"></div></div>
+<nav aria-label="页面"><button data-tab="simulation" class="active">配队与曲线</button><button data-tab="library">资料与机制</button><button data-tab="events">战斗记录</button></nav></header>
+<main><div id="message" aria-live="polite"></div><div id="gearImpact" role="status" aria-live="polite" aria-atomic="true" hidden></div>
+<section id="simulation"><div class="workbench">
+<aside class="panel roster"><div class="secttitle"><h2>队伍编成</h2><button id="add" class="blue">＋ 选角</button></div>
+<div id="population"></div><div id="roster"></div>
+<div id="traits"></div><details id="environment"><summary>战斗条件与共舞者</summary><div id="conditions" class="fields"></div></details></aside>
+<div class="analysis"><section class="panel result"><div class="secttitle"><div><div class="eyebrow">战斗模拟</div><h2>行动值曲线</h2></div><label class="avlabel">观察上限 <input id="av" type="number" min="0" max="2000" step="any"> AV</label></div>
+<div id="chips"></div><div class="plotcontrols"><label>统计对象<select id="actor"></select></label><label>指标<select id="metric"></select></label><label>纵轴<select id="scale"><option value="value">绝对值</option><option value="ratio">相对首个方案</option></select></label></div>
+<div class="plot" id="plotwrap"><svg id="plot" role="img" aria-label="不同方案的行动值曲线"></svg></div>
+<div class="readline"><label>查询行动值 <input type="number" id="cursor" min="0" step="any"> AV</label><button id="endpoint">跳到终点</button></div>
+<table id="readouts"></table><p class="footnote" id="resultnote"></p><details id="ultplan"></details><details id="teamstats"><summary>队员面板与伤害明细</summary><div class="plotcontrols"><label>方案<select id="statbuild"></select></label><label>对照基准<select id="baseline"></select></label><label>数据导出<button id="exportcurves">导出全员曲线</button></label></div><div class="logwrap"><table id="teamtable"></table></div></details></section>
+<section class="panel edit"><div class="secttitle"><h2>角色配置</h2><div><button id="clone">复制方案</button> <button id="removebuild">删除方案</button></div></div>
+<div class="buildbar" id="buildbar"></div><details id="investmentSettings"><summary>本方案的投资环境、投资策略与主角光环</summary><div id="investmentForm"></div></details><div id="editor"></div></section></div></div></section>
+<section id="library" hidden class="panel wide"><div class="secttitle"><div><div class="eyebrow">4.7 配置索引</div><h2>资料与机制</h2></div></div><div class="libcontrols"><label>查看<select id="libtype"><option value="role">角色及试用面板</option><option value="gear">装备和改件</option><option value="trait">羁绊分层</option><option value="set">遗器和位面饰品</option><option value="portal">投资环境</option><option value="strategy">投资策略</option><option value="light">主角光环</option><option value="scope">计算口径与来源</option></select></label><label>筛选<input type="search" id="libfilter" placeholder="名称或编号"></label><label>条目<select id="libitem"></select></label></div><article id="reference"></article></section>
+<section id="events" hidden class="panel wide"><div class="secttitle"><div><div class="eyebrow">逐次结算</div><h2>战斗记录</h2></div><button id="exportlog">导出完整记录</button></div><div class="plotcontrols"><label>方案<select id="eventbuild"></select></label><label>伤害归属<select id="eventactor"></select></label><label>检索<input id="eventfilter" placeholder="如 荆棘、奥迹、终结技"></label></div><div id="log"></div></section>
+</main><dialog id="picker"><div class="secttitle"><h2>选择角色</h2><button id="close">关闭</button></div><input id="search" type="search" placeholder="搜索角色、羁绊或编号"><div id="choices"></div></dialog>
+<dialog id="newTeamDialog" aria-labelledby="newTeamTitle"><form method="dialog"><h2 id="newTeamTitle">新建空白阵容？</h2><p>当前阵容及其所有对照方案将被替换。需要保留时，请先导出方案。</p><div class="dialog-actions"><button value="cancel" autofocus>取消</button><button class="blue" value="new">新建阵容</button></div></form></dialog>
+<dialog id="traitDialog" aria-labelledby="traitTitle"><div class="secttitle"><h2 id="traitTitle">羁绊详情</h2><button id="closeTrait" type="button">关闭</button></div><article id="traitDetail"></article></dialog>
+<template id="desktopLicense"><details><summary>桌面应用组件许可 · Microsoft WebView2</summary><pre style="white-space:pre-wrap">__WEBVIEW_LICENSE__</pre></details></template>
+<script id="database" type="application/json">__DATA__</script><script id="images" type="application/json">__IMAGES__</script>
+<script>/*__MODEL__*/</script><script>/*__INVEST_UI__*/</script><script>/*__UI__*/</script></body></html>
