@@ -47,8 +47,6 @@ from playwright.sync_api import expect
 parser=argparse.ArgumentParser(description="Verify the packaged public EXE in a fresh WebView2 profile.")
 parser.add_argument("archive",type=Path)
 args=parser.parse_args()
-with tempfile.TemporaryDirectory')],scope)
-release=base/'outputs/入画奇航发布版/v0.2.0'
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp,sync_playwright() as pw:
  path=Path(tmp);arc=args.archive.resolve();assert hashlib.sha256(arc.read_bytes()).hexdigest()==Path(str(arc)+'.sha256').read_text().split()[0]
  with zipfile.ZipFile(arc) as z:
