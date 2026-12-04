@@ -29,9 +29,10 @@ with tempfile.TemporaryDirectory() as tmp:
             if member.startswith("build/native/include/") or member.endswith("/x64/WebView2LoaderStatic.lib"):
                 sdk.extract(member, work)
     subprocess.run([sys.executable, str(HERE.parent/"build.py"), str(work/"index.html")], check=True)
+    shutil.copyfile(work/"入画奇航4.7机制核验手册.html",work/"handbook.html")
     shutil.copyfile(HERE/"app.cpp", work/"app.cpp")
     shutil.copyfile(HERE/"app.ico", work/"app.ico")
-    (work/"app.rc").write_text('101 RCDATA "index.html"\n102 ICON "app.ico"\n', encoding="ascii")
+    (work/"app.rc").write_text('101 RCDATA "index.html"\n102 ICON "app.ico"\n103 RCDATA "handbook.html"\n', encoding="ascii")
     vswhere = Path(os.environ["ProgramFiles(x86)"])/"Microsoft Visual Studio/Installer/vswhere.exe"
     vs = subprocess.check_output([vswhere, "-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath", "-utf8"], encoding="utf8").strip()
     vcvars = Path(vs)/"VC/Auxiliary/Build/vcvars64.bat"

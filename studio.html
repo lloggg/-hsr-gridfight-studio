@@ -3,25 +3,49 @@
 <title>入画奇航 · 配队计算器</title><style>/*__CSS__*/</style></head>
 <body>
 <header><div class="head"><div class="brand"><span class="logo" aria-hidden="true">✧</span><div><div class="brandline">崩坏：星穹铁道 <span>/</span> 货币战争</div><h1>入画奇航 <small>配队计算器</small></h1></div></div>
-<div class="headtools"><span class="version">国服 4.7.0</span><button id="newTeam" type="button">新建阵容</button><button id="save">导出方案</button><button id="load">导入</button><input type="file" hidden id="file" accept="application/json,.json"></div></div>
-<nav aria-label="页面"><button data-tab="simulation" class="active">配队与曲线</button><button data-tab="library">资料与机制</button><button data-tab="events">战斗记录</button></nav></header>
+<div class="headtools"><span class="version">国服 4.7.0 · v0.2.0</span><button id="save">导出方案</button><button id="load">导入</button><input type="file" hidden id="file" accept="application/json,.json"></div></div>
+<nav aria-label="页面"><button data-tab="simulation" class="active">配队与曲线</button><button data-tab="library">资料与机制</button><button data-tab="events">战斗记录</button><button id="openHandbook">机制核验手册</button><button data-tab="calibration">待校准清单</button></nav></header>
 <main><div id="message" aria-live="polite"></div><div id="gearImpact" role="status" aria-live="polite" aria-atomic="true" hidden></div>
 <section id="simulation"><div class="workbench">
 <aside class="panel roster"><div class="secttitle"><h2>队伍编成</h2><button id="add" class="blue">＋ 选角</button></div>
-<div id="population"></div><div id="roster"></div>
-<div id="traits"></div><details id="environment"><summary>战斗条件与共舞者</summary><div id="conditions" class="fields"></div></details></aside>
+<div id="population"></div><div id="roster"></div><p id="formationHint" class="footnote" aria-live="polite">拖到角色上交换位置，拖到区域底部移到队尾。</p>
+<div id="traits"></div><details id="environment"><summary>战斗条件</summary><div id="conditions" class="fields"></div></details></aside>
 <div class="analysis"><section class="panel result"><div class="secttitle"><div><div class="eyebrow">战斗模拟</div><h2>行动值曲线</h2></div><label class="avlabel">观察上限 <input id="av" type="number" min="0" max="2000" step="any"> AV</label></div>
 <div id="chips"></div><div class="plotcontrols"><label>统计对象<select id="actor"></select></label><label>指标<select id="metric"></select></label><label>纵轴<select id="scale"><option value="value">绝对值</option><option value="ratio">相对首个方案</option></select></label></div>
 <div class="plot" id="plotwrap"><svg id="plot" role="img" aria-label="不同方案的行动值曲线"></svg></div>
 <div class="readline"><label>查询行动值 <input type="number" id="cursor" min="0" step="any"> AV</label><button id="endpoint">跳到终点</button></div>
-<table id="readouts"></table><p class="footnote" id="resultnote"></p><details id="ultplan"></details><details id="teamstats"><summary>队员面板与伤害明细</summary><div class="plotcontrols"><label>方案<select id="statbuild"></select></label><label>对照基准<select id="baseline"></select></label><label>数据导出<button id="exportcurves">导出全员曲线</button></label></div><div class="logwrap"><table id="teamtable"></table></div></details></section>
+<table id="readouts"></table><p class="footnote" id="resultnote"></p><details id="actionsView"><summary>自然行动时间轴与行动值算法</summary><p>每轮行动距离为 10000。经过 ΔAV 时，剩余距离减少「当前行走速度 × ΔAV」。变速保留剩余距离，下一次自然行动还需「剩余距离 ÷ 新速度」AV。行动提前 r 扣除 10000 × r 距离，最多扣至零。大招和追击在记录中单列。</p><b id="actionOwner"></b><div id="actionRows"></div></details><details id="ultplan"></details><details id="teamstats"><summary>队员面板与伤害明细</summary><div class="plotcontrols"><label>方案<select id="statbuild"></select></label><label>对照基准<select id="baseline"></select></label><label>数据导出<button id="exportcurves">导出全员曲线</button></label></div><div class="logwrap"><table id="teamtable"></table></div></details></section>
 <section class="panel edit"><div class="secttitle"><h2>角色配置</h2><div><button id="clone">复制方案</button> <button id="removebuild">删除方案</button></div></div>
 <div class="buildbar" id="buildbar"></div><details id="investmentSettings"><summary>本方案的投资环境、投资策略与主角光环</summary><div id="investmentForm"></div></details><div id="editor"></div></section></div></div></section>
 <section id="library" hidden class="panel wide"><div class="secttitle"><div><div class="eyebrow">4.7 配置索引</div><h2>资料与机制</h2></div></div><div class="libcontrols"><label>查看<select id="libtype"><option value="role">角色及试用面板</option><option value="gear">装备和改件</option><option value="trait">羁绊分层</option><option value="set">遗器和位面饰品</option><option value="portal">投资环境</option><option value="strategy">投资策略</option><option value="light">主角光环</option><option value="scope">计算口径与来源</option></select></label><label>筛选<input type="search" id="libfilter" placeholder="名称或编号"></label><label>条目<select id="libitem"></select></label></div><article id="reference"></article></section>
 <section id="events" hidden class="panel wide"><div class="secttitle"><div><div class="eyebrow">逐次结算</div><h2>战斗记录</h2></div><button id="exportlog">导出完整记录</button></div><div class="plotcontrols"><label>方案<select id="eventbuild"></select></label><label>伤害归属<select id="eventactor"></select></label><label>检索<input id="eventfilter" placeholder="如 荆棘、奥迹、终结技"></label></div><div id="log"></div></section>
-</main><dialog id="picker"><div class="secttitle"><h2>选择角色</h2><button id="close">关闭</button></div><input id="search" type="search" placeholder="搜索角色、羁绊或编号"><div id="choices"></div></dialog>
-<dialog id="newTeamDialog" aria-labelledby="newTeamTitle"><form method="dialog"><h2 id="newTeamTitle">新建空白阵容？</h2><p>当前阵容及其所有对照方案将被替换。需要保留时，请先导出方案。</p><div class="dialog-actions"><button value="cancel" autofocus>取消</button><button class="blue" value="new">新建阵容</button></div></form></dialog>
+<section id="calibration" class="panel wide" hidden><div class="secttitle"><h2>待校准清单</h2><div><button id="calMarkdown">导出完整清单</button> <button id="calExport">导出填写 JSON</button> <button id="calLoad">导入填写</button><input type="file" id="calFile" accept=".json,application/json" hidden></div></div>
+<p>按条目填写实测条件、读数和证据。记录自动保存在本机，可导出后继续核验。填写结果在更新模型后才会进入伤害计算。</p>
+<div class="plotcontrols"><label>检索<input type="search" id="calSearch" placeholder="角色、物品、触发条件或编号"></label><label>分类<select id="calGroup"></select></label><label>优先级<select id="calLevel"><option value="">全部级别</option><option value="1">优先实测</option><option value="2">逐项复核</option><option value="3">范围与来源</option></select></label><label>核验进度<select id="calState"></select></label></div><p id="calCount"></p><div class="cal-grid"><div><div id="calList"></div><p><button id="calPrev">上一页</button> <span id="calPage"></span> <button id="calNext">下一页</button></p></div><article id="calDetail"></article></div><p id="calNotice" role="status"></p></section>
+</main><dialog id="handbookDialog"><div class="secttitle"><b>机制核验手册</b><button id="closeHandbook">回到配队</button></div><iframe title="离线机制核验手册" id="handbookFrame"></iframe></dialog><dialog id="picker"><div class="secttitle"><h2>选择角色</h2><button id="close">关闭</button></div><input id="search" type="search" placeholder="搜索角色、羁绊或编号"><div id="choices"></div></dialog>
 <dialog id="traitDialog" aria-labelledby="traitTitle"><div class="secttitle"><h2 id="traitTitle">羁绊详情</h2><button id="closeTrait" type="button">关闭</button></div><article id="traitDetail"></article></dialog>
-<template id="desktopLicense"><details><summary>桌面应用组件许可 · Microsoft WebView2</summary><pre style="white-space:pre-wrap">__WEBVIEW_LICENSE__</pre></details></template>
-<script id="database" type="application/json">__DATA__</script><script id="images" type="application/json">__IMAGES__</script>
-<script>/*__MODEL__*/</script><script>/*__INVEST_UI__*/</script><script>/*__UI__*/</script></body></html>
+<dialog id="packetDialog" aria-labelledby="packetTitle"><div class="secttitle"><h2 id="packetTitle"></h2><button id="closePacket">关闭</button></div><article id="packetBody"></article></dialog>
+<dialog id="gearDialog" aria-label="装备图鉴"><div class="secttitle"><h2>装备图鉴</h2><button id="closeGear">关闭</button></div><input id="gearSearch" type="search" placeholder="筛选装备名称"><div id="gearGrid"></div><small>装备图像来源于 CurrencyWarsKit 游戏图标集。</small></dialog><template id="desktopLicense"><details><summary>桌面应用组件许可 · Microsoft WebView2</summary><pre style="white-space:pre-wrap">__WEBVIEW_LICENSE__</pre></details><details><summary>CurrencyWarsKit 图标集项目许可</summary><pre style="white-space:pre-wrap">MIT License
+
+Copyright (c) 2026 23swccp and contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+</pre></details></template>
+<script id="calibrationData" type="application/json">__CALIBRATION__</script><script id="mechanismAudit" type="application/json">__MECHANISM_AUDIT__</script><script id="database" type="application/json">__DATA__</script><script id="images" type="application/json">__IMAGES__</script>
+<script>/*__MODEL__*/</script><script>/*__INVEST_UI__*/</script><script>/*__UI__*/</script><script>/*__CALIBRATION_UI__*/</script></body></html>

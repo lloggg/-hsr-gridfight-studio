@@ -11,7 +11,7 @@ using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
 
 namespace {
-constexpr wchar_t title[] = L"入画奇航 · 配队计算器";
+constexpr wchar_t title[] = L"入画奇航 · 配队计算器 v0.2.0";
 constexpr wchar_t home[] = L"https://app.gridfight.example/index.html";
 HWND window;
 ComPtr<ICoreWebView2Controller> controller;
@@ -42,12 +42,13 @@ HRESULT openView(HRESULT hr, ICoreWebView2Controller* value) {
             ComPtr<ICoreWebView2WebResourceRequest> request;
             LPWSTR uri = nullptr;
             if (FAILED(args->get_Request(&request)) || FAILED(request->get_Uri(&uri))) return E_FAIL;
-            bool page = wcscmp(uri, home) == 0;
+            int resource = wcscmp(uri, home) == 0 ? 101 : wcscmp(uri, L"https://app.gridfight.example/handbook.html") == 0 ? 103 : 0;
+            bool page = resource != 0;
             CoTaskMemFree(uri);
             ComPtr<IStream> stream;
             if (page) {
                 auto module = GetModuleHandleW(nullptr);
-                auto info = FindResourceW(module, MAKEINTRESOURCEW(101), RT_RCDATA);
+                auto info = FindResourceW(module, MAKEINTRESOURCEW(resource), RT_RCDATA);
                 if (!info) return failure(HRESULT_FROM_WIN32(GetLastError()));
                 auto data = static_cast<const BYTE*>(LockResource(LoadResource(module, info)));
                 if (!data) return failure(E_FAIL);

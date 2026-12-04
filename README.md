@@ -30,3 +30,9 @@ python package_release.py
 ```
 
 运行数据在 `catalog.json`，战斗调度与结算在 `model.js`，光锥和投资分别在 `lightcones.js` 和 `investments.js`。发行包使用相同的引擎和数据。来源及第三方许可见 [THIRD_PARTY.md](THIRD_PARTY.md)，发布步骤见 [PUBLISHING.md](PUBLISHING.md)。
+
+## 核验工作区
+
+顶部「机制核验手册」支持离线全文搜索。在「待校准清单」选优先级、机制或角色，填写实测条件、数值和证据。每条都能打开对应手册；记录保存在本机，可导出完整 Markdown 或导出／导入填写 JSON。填写后需修改并复验模型，才能改变曲线。
+
+本版按 4.7 数据构建。handbook/data.json 保存手册条目快照。如修改模型覆盖范围，可用 Node.js 和 Python 运行 node mechanism_check.js、python make_calibration.py handbook/data.json，再按上文构建。

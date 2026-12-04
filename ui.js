@@ -1,6 +1,7 @@
 "use strict";
 const DB = JSON.parse(document.querySelector("#database").textContent),
   IMG = JSON.parse(document.querySelector("#images").textContent);
+const mechanismAudit=JSON.parse(document.querySelector("#mechanismAudit").textContent);
 const S = Simulator,
   $ = (id) => document.getElementById(id),
   role = (id) => S.byId(DB, id);
@@ -35,6 +36,7 @@ const names = {
   Imaginary: "虚数",
   Quantum: "量子",
 };
+const dream=355101002;
 const storeKey = "gridfight47-public-v1",
   clone = (v) => JSON.parse(JSON.stringify(v));
 const finite = (x, f = 0) => (Number.isFinite(x) ? x : f);
@@ -44,14 +46,7 @@ function pretty(v, metric) {
   if (!Number.isFinite(v)) return "—";
   return S.pct.has(metric) ? number(v * 100, 3) + "%" : number(v, 3);
 }
-function emptyState() {
-  return {
-    version: 1,
-    team: [],
-    builds: [{ name: "方案 A", cfg: {} }],
-    options: { ...S.optionDefaults, dancers: [], ultPolicy: "quick" },
-  };
-}
+function emptyState(){return {version:1,team:[],builds:[{name:"方案 A",cfg:{}}],options:{...S.optionDefaults,dancers:[],ultPolicy:"quick"}};}
 let state = emptyState(),
   active = 0,
   baseline = 0,
@@ -73,6 +68,8 @@ function checkFile(x) {
   )
     throw Error("文件需要包含 1 至 8 个同阵容方案。");
   x.options = { ...S.optionDefaults, ...x.options };
+  S.stageBasis(DB,x.options);
+  delete x.options.backCone;
   x.options.ultPolicy ??= "quick";
   x.options.gems ??= Math.max(0, ...x.builds.map(b => S.wornGems(x.team, b.cfg || {})));
   S.population(DB, x.options, Math.max(0, ...x.builds.map(b => S.wornGems(x.team, b.cfg || {}))));
@@ -84,7 +81,6 @@ function checkFile(x) {
     if(b.cfg.dancers)b.cfg.dancers=S.danceSlots(DB,x.team,b.cfg,x.options).slots;
     if (x.team.length) S.validate(DB, x.team, b.cfg, x.options);
   }
-  delete x.template;
   return x;
 }
 try {
@@ -100,13 +96,25 @@ function message(msg = "", bad = false) {
   $("message").innerHTML = msg ? '<div class="notice ' + (bad ? "error" : "") + '">' + esc(msg) + "</div>" : "";
 }
 function globalChange() {
-  for(const b of state.builds)if(b.cfg.dancers)b.cfg.dancers=S.danceSlots(DB,state.team,b.cfg,state.options).slots;
+  for(const b of state.builds){
+    if(b.cfg.dancers)b.cfg.dancers=S.danceSlots(DB,state.team,b.cfg,state.options).slots;
+    const forge=state.team.find(u=>role(u.id).aid===1507);
+    if(forge && !S.forgeCandidates(state.team,b.cfg).includes(b.cfg[forge.id].forgeTarget))delete b.cfg[forge.id].forgeTarget;
+  }
   page = 0;
   render();
   persist();
 }
+function openBook(ref){
+  const frame=$("handbookFrame");
+  if(ref || !frame.hasAttribute("src")) frame.src=(location.protocol==="file:"?"入画奇航4.7机制核验手册.html":"handbook.html")+(ref?"#"+encodeURIComponent(ref):"");
+  $("handbookDialog").showModal();
+};
+$("openHandbook").onclick=()=>openBook();
+$("closeHandbook").onclick=()=>$("handbookDialog").close();
+window.addEventListener("message",e=>{if(e.source===$("handbookFrame").contentWindow && e.data==="close-handbook" && $("handbookDialog").open)$("handbookDialog").close();});
 function showTab(tab) {
-  for (const s of ["simulation", "library", "events"]) $(s).hidden = s !== tab;
+  for (const s of ["simulation", "library", "events","calibration"]) $(s).hidden = s !== tab;
   document.querySelectorAll("nav [data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   if (tab === "library") library();
   if (tab === "events") eventFilters();
@@ -174,7 +182,7 @@ function render() {
     .map((side) => {
       const list = state.team.filter((u) => u.side === side);
       return (
-        "<div><h3>" +
+        '<section class="formation-lane" data-side="'+side+'"><h3>' +
         sideName(side) +
         " · " +
         list.length +
@@ -186,7 +194,7 @@ function render() {
             return (
               '<button class="rslot ' +
               (selected === u.id ? "active" : "") +
-              '" data-unit="' +
+              '" draggable="true" data-unit="' +
               u.id +
               '">' +
               portrait(r) +
@@ -200,7 +208,7 @@ function render() {
             );
           })
           .join("") || '<span class="subtle">空位</span>') +
-        "</div></div>"
+        '</div><div class="formation-drop">拖到此处排在队尾</div></section>'
       );
     })
     .join("");
@@ -251,19 +259,11 @@ const input = (id, title, v, min = 0, max = 10000, step = "any") =>
 const sel = (id, label, pairs, v, cl = "") =>
   '<label class="' + cl + '">' + esc(label) + '<select id="' + id + '">' + opts(pairs, v) + "</select></label>";
 function conditions() {
-  const o = state.options,
-    stageChoices = [
-      ...DB.chapters.map((s) => [
-        s.LevelBaseAttack,
-        "章节 " + s.ChapterID + "-" + s.SectionID + " · " + number(s.LevelBaseAttack),
-      ]),
-      ...DB.stages.map((s) => [s.LevelBaseAttack, "关卡 " + s.StageID + " · " + number(s.LevelBaseAttack)]),
-    ];
-  const {eligible,slots,pair}=S.danceSlots(DB,state.team,state.builds[active].cfg,o);
-  const dancers=i=>[[0,"自动"+(pair[i]?" · "+nameOf(pair[i]):"")],...eligible.filter(id=>id!==slots[1-i]).map(id=>[id,nameOf(id)])];
+  const o = state.options, basis = S.stageBasis(DB,o);
   $("conditions").innerHTML =
     sel("ultPolicy","前台终结技 · 终点队伤",[["quick","搜索 16 条时序"],["deep","搜索 128 条时序"],["immediate","就绪即放"]],o.ultPolicy || "quick","full") +
     input("enemySpeed", "敌方速度", o.enemySpeed, 1, 2000) +
+    (state.team.some(v=>role(v.id)?.path==="Elation" || state.builds.some(b=>b.cfg[v.id]?.gear.includes(355200702)))?input("ahaSpeed","阿哈局内实测速度（留空仅计算指定触发）",o.ahaSpeed??"",0.01,5000,0.01):"") +
     input("level", "敌方等级", o.level, 1, 200) +
     input("res", "基础抗性（%）", o.res * 100, -100, 100) +
     input("tough", "白韧上限", o.tough, 1, 10000) +
@@ -280,13 +280,11 @@ function conditions() {
       ],
       o.enemyType,
     ) +
-    sel(
-      "stage",
-      "荆棘关卡基数",
-      [[0, "手动输入"], ...stageChoices],
-      stageChoices.some(([v]) => v === o.baseAttack) ? o.baseAttack : 0,
-    ) +
-    input("baseAttack", "关卡基础攻击", o.baseAttack, 0, 1e10) +
+    sel("division","段位与进度",Object.entries(DB.scenario.divisions).map(([id,d])=>[id,d.rank+" · "+d.name+" "+d.step]),o.division) +
+    sel("chapterNode","章节节点",DB.chapters.map(s=>{const key=s.ChapterID+"-"+s.SectionID;return [key,key];}),o.chapterNode) +
+    '<p class="full subtle">关卡基础伤害　'+number(basis.node.LevelBaseAttack)+' × '+number(basis.division.attack,4)+' = <strong>'+number(basis.attack)+'</strong>。切换段位或节点会恢复自动取值。</p>' +
+    sel("basisMode","基础伤害取值",[["auto","按关卡自动"],["manual","手动覆盖"]],o.baseAttack==null?"auto":"manual") +
+    input("baseAttack","实际使用的关卡基础伤害",o.baseAttack??basis.attack,0,1e10) +
     sel(
       "hitMode",
       "状态命中",
@@ -298,18 +296,6 @@ function conditions() {
     ) +
     input("effectRes", "敌效果抵抗（%）", o.effectRes * 100, 0, 100) +
     input("seed", "随机种子", o.seed, 1, 4294967295, 1) +
-    sel("dance0", "本方案 · 第一位共舞者", dancers(0), slots[0]) +
-    sel("dance1", "本方案 · 第二位共舞者", dancers(1), slots[1]) +
-    sel(
-      "backCone",
-      "后台光锥效果",
-      [
-        ["table", "按后台转化表"],
-        ["original", "对照：沿用原光锥效果"],
-      ],
-      o.backCone,
-      "full",
-    ) +
     sel(
       "dotTiming",
       "角色持续伤害的攻击 / 强度口径",
@@ -344,26 +330,18 @@ $("conditions").onchange = (e) => {
     k = t.id,
     o = state.options,
     old = clone(o);
-  if (t.type === "number" && ((!t.value && k!=="merchantHP") || !t.checkValidity())) {
+  if (t.type === "number" && ((!t.value && !["merchantHP","ahaSpeed"].includes(k)) || !t.checkValidity())) {
     t.reportValidity();
     return;
   }
   if (t.dataset.weak)
     o.weak = [...$("conditions").querySelectorAll("[data-weak]:checked")].map((x) => x.dataset.weak).join(",");
-  else if (k.startsWith("dance")) {
-    const cfg=state.builds[active].cfg, {slots,eligible}=S.danceSlots(DB,state.team,cfg,o);
-    if(+t.value && !eligible.includes(+t.value))return;
-    slots[Number(k.slice(-1))]=+t.value;
-    cfg.dancers=slots;
-  }
-  else if(k==="merchantHP")o.merchantHP=t.value?+t.value:null;
-  else if (k === "stage") {
-    if (+t.value) o.baseAttack = +t.value;
-    else {
-      $("baseAttack").focus();
-      return;
-    }
-  } else if (["res", "reduce", "effectRes"].includes(k)) o[k] = +t.value / 100;
+  else if(k==="merchantHP" || k==="ahaSpeed")o[k]=t.value?+t.value:null;
+  else if (k === "division" || k === "chapterNode") {
+    o[k]=k==="division"?Number(t.value):t.value;
+    o.baseAttack=null;
+  } else if (k==="basisMode") o.baseAttack=t.value==="auto"?null:S.stageBasis(DB,o).attack;
+  else if (["res", "reduce", "effectRes"].includes(k)) o[k] = +t.value / 100;
   else if (k === "enemyhp") o.hp = +t.value;
   else o[k] = t.type === "number" ? +t.value : t.value;
   globalChange();
@@ -398,6 +376,29 @@ function noteList(notes) {
     ? "<ul>" + notes.map((x) => "<li>" + esc(x) + "</li>").join("") + "</ul>"
     : "<p>当前选择无逐项提示。通用模拟范围见资料页。</p>";
 }
+let panelOpen=false;
+function roleAudit(r,side){
+  const item=mechanismAudit.roles[r.id]?.[side];
+  if(!item)return "";
+  return row("该站位的回归检查",item.configs+" 组星级 × 星魂配置，"+item.cones+" 组同命途五星光锥叠影一／五。搭配一名前台队友运行，以分段乘积核对记录。")+
+    (item.estimated.length?row("触发过的估算技能",item.estimated.join("、")):"")+
+    (item.unresolved.length?row("本轮遇到的待核对入口",item.unresolved.join("；")):"")+
+    (item.zero?row("参考场表现","165 AV 回归中没有记录到该角色个人伤害。辅助收益可计入队友，未调度的专属伤害也会影响结果。"):"");
+}
+function editablePanel(r,u,c) {
+  const trial=S.sheet(r);
+  return '<details id="customPanel" '+(panelOpen?'open':'')+'><summary>自定义局外面板 · 当前方案</summary><p class="footnote">按原试用配装填写。更换光锥、遗器和局内装备后，模拟器在此基础上叠加差额。留空沿用试用值或全方案速度。</p><div class="fieldgrid">'+
+    Object.keys(S.panelKeys).map(k=>{
+      const mul=S.pct.has(k)?100:1, fallback=k==="speed"?(u.speed??trial.speed):trial[k];
+      return '<label>'+esc(S.metrics[k])+(mul===100?"（%）":"")+'<input type="number" step="any" min="'+(["hp","speed"].includes(k)?"0.000001":"0")+'" '+(k==="speed"?'max="2000"':'')+
+        ' data-panel="'+k+'" placeholder="'+Number((fallback*mul).toFixed(5))+'" value="'+(c.panel?.[k]!=null?Number((c.panel[k]*mul).toFixed(8)):"")+'"></label>';
+    }).join("")+'</div><button type="button" id="resetPanel">恢复默认面板</button></details>';
+}
+function gearSlot(id,label,choices,current) {
+  const g=DB.gear[current], pic=IMG["gear"+current];
+  return '<div class="gear-slot">'+(pic?'<img alt="" src="'+pic+'">':'')+sel(id,label,choices,current)+
+    '<button type="button" data-gear-pick="'+esc(id)+'" aria-label="图鉴选择'+esc(label)+'">图鉴</button></div>';
+}
 function editor() {
   if (!selected) {
     $("editor").innerHTML = '<p class="empty">选一位角色开始配置。</p>';
@@ -415,11 +416,13 @@ function editor() {
       .filter((s) => s.type === type)
       .map((s) => [s.id, s.name]),
   ];
-  const sideOpts = ["Front", "Back"].filter((s) => r.side === "Both" || s === r.side).map((s) => [s, sideName(s)]);
+  const sideOpts = ["Front","Back"].map(s=>[s,sideName(s)]);
+  const eligible=r.aid===1507?S.forgeCandidates(state.team,b.cfg):[];
+  const recipient=eligible.includes(c.forgeTarget)?c.forgeTarget:0;
   const notes = (results[active].units || []).find((v) => v.id === selected)?.notes || [];
   const coneId=c.cone ?? r.trial.coneId, rank=c.coneRank??1, cone=DB.cones[coneId];
   const coneList=Object.values(DB.cones).sort((a,b)=>Number(b.path===r.path)-Number(a.path===r.path) || b.rarity-a.rarity || a.id-b.id);
-  const back=u.side==="Back" && state.options.backCone!=="original";
+  const back=u.side==="Back";
   const converted=r.backCones.find(x=>x.id===coneId && x.level===rank);
   const coneRule=back ? (converted?"后台转化 · "+[propertyList(converted.owner,"自身"),propertyList(converted.team,"全队")].filter(Boolean).join("，"):"后台转化表无对应条目，仅计基础生命、攻击和防御。") :
     cone?.path!==r.path?"命途不符，仅计基础生命、攻击和防御。":coneDescription(cone,rank);
@@ -439,6 +442,9 @@ function editor() {
     esc(b.name) +
     '"></label>' +
     sel("position", "站位 · 全方案", sideOpts, u.side) +
+    '<p class="footnote">'+(S.empowered(r,u.side)?"当前站位赋能生效。":back?"羁绊计数生效；前台技能、行迹与赋能停用。":r.stars[c.star].fs.length?"使用本体前台技能、行迹与星魂；后台赋能停用。":"本季无本体前台技能，仍计入羁绊。")+'</p>' +
+    (r.aid===1507?(eligible.length>1?sel("forgeTarget","淬刀 · 并列最多装备者",[[0,"自动 · "+nameOf(eligible[0])],...eligible.map(id=>[id,nameOf(id)])],recipient):
+       '<p class="footnote">淬刀 · '+(eligible.length?"唯一受益者 "+esc(nameOf(eligible[0])):"全队未穿戴装备")+'</p>'):"") +
     '<label>局外速度 · 全方案<input id="speedfix" type="number" min="0.01" max="2000" step="any" value="' +
     (u.speed ?? "") +
     '" placeholder="试用 ' +
@@ -464,13 +470,15 @@ function editor() {
         ["basic", "优先普攻"],
       ],
       c.policy,
-    ):'<p class="footnote">后台自动行动 · '+esc(starBackText(r,c))+'</p>') +
+    ):S.empowered(r,u.side)?'<p class="footnote">后台自动行动 · '+esc(starBackText(r,c))+'</p>':"") +
+    (r.aid===1415?'<p class="footnote">木桩比较已排除整次首波伤害「史诗，如你我所书」，包括按敌方生命上限结算的真实伤害与伴随冰伤。</p>':"")+
+    (r.aid===1213 && !back?sel("dragonTrait","双龙吟 · 加入羁绊",[[200602,"召唤"],[200402,"连击"],[201002,"治疗"],[200802,"反击"]],c.dragonTrait||200602):"")+
     (S.historyNames[r.aid]?input("history",S.historyNames[r.aid],c.history||0,0,r.aid===1315?99:Number.MAX_SAFE_INTEGER,1):"")+
     (S.appointments[r.aid]?sel("appointed",S.appointments[r.aid]+" · 前台",
        [[0,"默认 · "+(role(state.team.find(v=>v.side==="Front" && v.id!==u.id)?.id)?.name || "无前台")],
         ...state.team.filter(v=>v.side==="Front" && v.id!==u.id).map(v=>[v.id,nameOf(v.id)])],c.target||0):"")+
-    ((u.side==="Front"?r.stars[c.star].fs:r.stars[c.star].bs).some(id=>LightCones.singleSupport(DB.skills[id]))?
-      sel("supportTarget","单体辅助技能目标",[[0,"自动 · 优先指定对象或前台队友"],...state.team.filter(v=>v.side==="Front").map(v=>[v.id,nameOf(v.id)])],c.supportTarget||0):"")+
+    (r.aid===1415 || (u.side==="Front"?r.stars[c.star].fs:r.stars[c.star].bs).some(id=>LightCones.singleSupport(DB.skills[id]))?
+      sel("supportTarget",r.aid===1415?"德谬歌目标（选择昔涟施放花与箭）":"单体辅助技能目标",[[0,"自动 · 优先指定对象或前台队友"],...state.team.filter(v=>v.side==="Front").map(v=>[v.id,nameOf(v.id)])],c.supportTarget||0):"")+
     (results[active]?.dancers?.includes(selected)?sel("receiveDancePower", "此方案 · 接收舞伴强度", [["1","按羁绊转化"],["0","对照：仅关闭转入强度"]], c.receiveDancePower === false ? "0" : "1"):"") +
     sel("cone","光锥 · 80 级",[[0,"空光锥"],...coneList.map(x=>[x.id,x.name+(x.id===r.trial.coneId?" · 试用":"")+(x.path!==r.path?" · 异命途":"")])],coneId) +
     (cone?sel("coneRank","光锥叠影",[1,2,3,4,5].map(i=>[i,"叠影 "+i]),rank):"") +
@@ -478,16 +486,15 @@ function editor() {
       (!back && cone.path===r.path && LightCones.limits[coneId]?row("模型覆盖",LightCones.limits[coneId]):"")+
       '<details><summary>光锥数值与出处</summary>'+row("80 级白值","生命 "+number(cone.base.HP,2)+"　攻击 "+number(cone.base.Attack,2)+"　防御 "+number(cone.base.Defence,2))+
       row("光锥原始效果",coneDescription(cone,rank))+row("本机 4.7.0 设计表","成长行偏移 "+cone.localOffset+"，叠影 "+rank+" 参数偏移 "+cone.ranks[rank-1].localOffset+"。后台转化另查 GridFightBackEquipment 本季角色行。")+"</details></div>":"") +
-    c.gear.map((id, i) => sel("gear" + i, "局内装备 " + (i + 1), reg, id)).join("") +
+    c.gear.map((id, i) => gearSlot("gear" + i, "局内装备 " + (i + 1), reg, id)).join("") +
     (results[active].traits?.find(t=>t.id===100102 && t.tier)?.members.includes(u.id)?
       c.gear.map((id,i)=>["Craftable","Radiant"].includes(DB.gear[id]?.cat)?'<label><span><input type="checkbox" data-fleet="'+i+'" '+(c.fleetTransformed?.includes(i)?"checked":"")+'> 装备 '+(i+1)+' 由舰队变化</span></label>':"").join(""):"")+
-    sel("mod", "改件", mods, c.mod) +
+    gearSlot("mod", "改件", mods, c.mod) +
     c.cave.map((v, i) => sel("cave" + i, "隧洞遗器 · 两件 " + (i + 1), sets("cave"), v)).join("") +
     sel("planar", "位面饰品 · 两件", sets("planar"), c.planar) +
     "</div>" +
-    "<details><summary>固定局外面板与配置说明</summary>" +
-    statsHTML({ ...S.sheet(r), speed: u.speed ?? S.sheet(r).speed }) +
-    '<p class="footnote">上方显示原始试用面板。战斗曲线按所选光锥替换试用白值和被动，按所选套装与试用套装的差额重算。手填速度作为原试用配装的参考速度。</p>' +
+    editablePanel(r,u,c) +
+    "<details><summary>已选装备效果</summary>" +
     [...c.gear, c.mod]
       .filter(Boolean)
       .map((i) => row(DB.gear[i].name, DB.gear[i].text))
@@ -496,7 +503,7 @@ function editor() {
     "<details><summary>本角色覆盖提示（" +
     notes.length +
     "）</summary>" +
-    noteList(notes) +
+    roleAudit(r,u.side)+noteList(notes) +
     "</details>";
 }
 let gearToastTimer;
@@ -538,7 +545,13 @@ $("editor").onchange = (e) => {
     gearChange=k.startsWith("gear") || k==="mod" || relic,
     oldItem=k==="mod"?c.mod:k==="planar"?c.planar:k.startsWith("cave")?c.cave[+k.slice(-1)]:k.startsWith("gear")?c.gear[+k.slice(-1)]:0;
   if(gearChange) $("gearImpact").hidden=true;
-  if (k === "bname") b.name = t.value.trim() || "方案 " + (active + 1);
+  if(t.dataset.panel){
+    const key=t.dataset.panel;
+    if(!t.checkValidity()){t.reportValidity();return;}
+    c.panel??={};
+    if(t.value==="")delete c.panel[key];else c.panel[key]=Number(t.value)/(S.pct.has(key)?100:1);
+    panelOpen=true;
+  }else if (k === "bname") b.name = t.value.trim() || "方案 " + (active + 1);
   else if (k === "speedfix") {
     if (t.value && !t.checkValidity()) {
       t.reportValidity();
@@ -546,10 +559,7 @@ $("editor").onchange = (e) => {
     }
     u.speed = t.value ? +t.value : null;
   } else if (k === "position") {
-    u.side = t.value;
-    if (u.side==="Back") for(const plan of state.builds) for(const v of Object.values(plan.cfg)){
-      if(v.target===u.id)v.target=0;if(v.supportTarget===u.id)v.supportTarget=0;
-    }
+    moveRole(u.id,t.value,0);return;
   }
   else if (k.startsWith("gear")) {
     c.gear[+k.slice(-1)] = +t.value;
@@ -564,7 +574,9 @@ $("editor").onchange = (e) => {
     if (!t.value || !t.checkValidity()) { t.reportValidity(); return; }
     c.history=Number(t.value);
   }
+  else if(k==="dragonTrait")c.dragonTrait=Number(t.value);
   else if(k==="appointed") c.target=Number(t.value);
+  else if(k==="forgeTarget")c.forgeTarget=Number(t.value);
   else if(k==="supportTarget") c.supportTarget=Number(t.value);
   else if(t.dataset.fleet!==undefined){
     const i=Number(t.dataset.fleet);c.fleetTransformed=(c.fleetTransformed||[]).filter(x=>x!==i);
@@ -600,7 +612,24 @@ $("population").onchange = e => {
   catch (err) { state.options[t.id]=old; render(); message(err.message,true); return; }
   globalChange();
 };
+$("editor").addEventListener("toggle",e=>{if(e.target.id==="customPanel")panelOpen=e.target.open;},true);
+let gearField="";
+function drawGearPicker() {
+  const select=$(gearField);if(!select)return;
+  const needle=$("gearSearch").value.trim();
+  $("gearGrid").innerHTML=Array.from(select.options).filter(o=>o.text.includes(needle)).map(o=>{
+    const img=IMG["gear"+o.value];
+    return '<button type="button" data-choice="'+esc(o.value)+'" '+(o.selected?'aria-pressed="true"':'')+'>'+
+      (img?'<img loading="lazy" alt="" src="'+img+'">':'')+'<span>'+esc(o.text)+'</span></button>';
+  }).join("");
+}
+$("gearSearch").oninput=drawGearPicker;
+$("gearGrid").onclick=e=>{const b=e.target.closest("[data-choice]");if(!b)return;
+  const select=$(gearField);$("gearDialog").close();select.value=b.dataset.choice;select.dispatchEvent(new Event("change",{bubbles:true}));};
+$("closeGear").onclick=()=>$("gearDialog").close();
 $("editor").onclick = (e) => {
+  if(e.target.dataset.gearPick){gearField=e.target.dataset.gearPick;$("gearSearch").value="";drawGearPicker();$("gearDialog").showModal();return;}
+  if(e.target.id==="resetPanel"){delete state.builds[active].cfg[selected].panel;panelOpen=true;globalChange();return;}
   if (e.target.id === "unassign") {
     state.team = state.team.filter((x) => x.id !== selected);
     for (const b of state.builds) {
@@ -634,30 +663,68 @@ $("removebuild").onclick = () => {
   active = Math.max(0, active - 1);
   globalChange();
 };
+function moveRole(id,side,swapId) {
+  const from=state.team.findIndex(u=>u.id===id), to=state.team.findIndex(u=>u.id===swapId);
+  if(from<0 || from===to || !["Front","Back"].includes(side))return;
+  const before=clone(state),u=state.team[from],oldSide=u.side;
+  if(to>=0){
+    const v=state.team[to];u.side=v.side;v.side=oldSide;
+    state.team[from]=v;state.team[to]=u;
+  }else{
+    if(oldSide!==side && state.team.filter(v=>v.side===side).length>=DB.scenario[side.toLowerCase()]){
+      render();message(sideName(side)+"已满。拖到角色标签上可交换两人的位置。",true);return;
+    }
+    state.team.splice(from,1);u.side=side;
+    let index=state.team.findLastIndex(v=>v.side===side);
+    if(index<0)index=side==="Front"?-1:state.team.length-1;
+    state.team.splice(index+1,0,u);
+  }
+  const front=new Set(state.team.filter(v=>v.side==="Front").map(v=>v.id));
+  for(const b of state.builds)for(const v of state.team){
+    const c=b.cfg[v.id];if(c.target && !front.has(c.target))c.target=0;
+    if(c.supportTarget && !front.has(c.supportTarget))c.supportTarget=0;
+  }
+  try{checkFile(state);}catch(err){state=before;render();message(err.message,true);return;}
+  selected=id;globalChange();
+}
+let dragged=0;
+const board=$("roster");
+function clearPreview(){
+  for(const el of board.querySelectorAll(".swap-preview,.lane-preview"))el.classList.remove("swap-preview","lane-preview");
+}
+function stopDrag(){
+  clearPreview();dragged=0;board.classList.remove("dragging");
+  $("formationHint").textContent="拖到角色上交换位置，拖到区域底部移到队尾。";
+}
+board.addEventListener("dragstart",e=>{
+  const slot=e.target.closest("[data-unit]");if(!slot)return;
+  dragged=+slot.dataset.unit;e.dataTransfer.effectAllowed="move";e.dataTransfer.setData("text/plain",String(dragged));
+  board.classList.add("dragging");
+});
+board.addEventListener("dragover",e=>{
+  const lane=e.target.closest("[data-side]");if(!dragged || !lane)return;
+  const slot=e.target.closest("[data-unit]"), side=lane.dataset.side;
+  const full=state.team.filter(v=>v.side===side).length>=DB.scenario[side.toLowerCase()];
+  const denied=!slot && full && state.team.find(v=>v.id===dragged).side!==side;
+  e.preventDefault();e.dataTransfer.dropEffect=denied?"none":"move";
+  clearPreview();
+  if(slot)slot.classList.add("swap-preview");else if(!denied)lane.classList.add("lane-preview");
+  $("formationHint").textContent=denied?sideName(side)+"已满，可与队员交换。":slot?
+    nameOf(dragged)+" ↔ "+nameOf(+slot.dataset.unit):nameOf(dragged)+" → "+sideName(side)+"队尾";
+});
+board.addEventListener("dragleave",e=>{if(!board.contains(e.relatedTarget))clearPreview();});
+board.addEventListener("drop",e=>{
+  const lane=e.target.closest("[data-side]");if(!dragged||!lane)return;
+  e.preventDefault();const id=dragged,other=+(e.target.closest("[data-unit]")?.dataset.unit||0);
+  stopDrag();moveRole(id,lane.dataset.side,other);
+});
+board.addEventListener("dragend",stopDrag);
 $("roster").onclick = (e) => {
   const b = e.target.closest("[data-unit]");
   if (b) {
     selected = +b.dataset.unit;
     render();
   }
-};
-$("newTeam").onclick = () => $("newTeamDialog").showModal();
-$("newTeamDialog").onclose = () => {
-  const dialog = $("newTeamDialog");
-  const confirmed = dialog.returnValue === "new";
-  dialog.returnValue = "";
-  if (!confirmed) return;
-  state = emptyState();
-  active = baseline = selected = page = 0;
-  subject = "team";
-  metric = "total";
-  axis = "value";
-  cursor = state.options.av;
-  investmentQuery = "";
-  $("gearImpact").hidden = true;
-  render();
-  showTab("simulation");
-  persist();
 };
 function choices() {
   const q = $("search").value.toLowerCase().trim(),
@@ -678,7 +745,7 @@ function choices() {
           "<div><b>" +
           esc(r.name) +
           "</b><small>" +
-          sideName(r.side) +
+          "赋能 · "+sideName(r.side) +
           " · " +
           r.cost +
           " 费" +
@@ -699,8 +766,8 @@ $("choices").onclick = (e) => {
   const el = e.target.closest("[data-choose]");
   if (!el || el.disabled) return;
   const r = role(+el.dataset.choose);
-  const side =
-    r.side === "Both" ? (state.team.filter((u) => u.side === "Front").length < 4 ? "Front" : "Back") : r.side;
+  const preferred=r.side==="Back"?"Back":"Front",other=preferred==="Back"?"Front":"Back";
+  const side=state.team.filter(u=>u.side===preferred).length<DB.scenario[preferred.toLowerCase()]?preferred:other;
   const bfr = clone(state);
   state.team.push({ id: r.id, side });
   for (const b of state.builds) b.cfg[r.id] = S.defaults(r);
@@ -716,8 +783,12 @@ $("choices").onclick = (e) => {
   $("picker").close();
   globalChange();
 };
+function combatTeam(){
+  const summoned=(results[active]?.units||[]).filter(u=>u.summoned);
+  return [...state.team,...summoned];
+}
 function actorControls() {
-  const choices = [["team", "全队"], ["trait", "羁绊本体"], ["strategy","投资策略本体"], ...state.team.map((u) => [u.id, nameOf(u.id)])];
+  const choices = [["team", "全队"], ["trait", "羁绊本体"], ["strategy","投资策略本体"], ...combatTeam().map((u) => [u.id, nameOf(u.id)+(u.summoned?" · 召入":"")])];
   if (!choices.some(([k]) => String(k) === String(subject))) subject = "team";
   $("actor").innerHTML = opts(choices, subject);
   const mets =
@@ -740,6 +811,8 @@ function value(r, t, who = subject, m = metric) {
   const u = z.units[who];
   if (!u) return NaN;
   if (m === "energy" && u.chargeRate) return Math.min(u.energyCap, u.energy + u.chargeRate * (t - z.t));
+  if(m==="distance")return u.actionSpeed?Math.max(0,u.distance-u.actionSpeed*(t-z.t)):NaN;
+  if(m==="waitAV")return u.actionSpeed?Math.max(0,u.waitAV-(t-z.t)):NaN;
   return u[m];
 }
 function ratio(v, base) {
@@ -788,16 +861,30 @@ function readout() {
     "</tbody>";
   $("resultnote").innerHTML =
     '单目标参考场，仅合计已实现的机制。暴击取期望，同一行动值包含全部已结算事件。 <button id="scopejump" style="border:0;color:var(--blue);padding:0">查看本队缺项</button>';
+  const gaps=state.team.filter(u=>mechanismAudit.roles[u.id]?.[u.side]?.zero);
+  if(gaps.length)$("resultnote").append(document.createTextNode("　参考回归中未观测到个人出伤："+gaps.map(u=>nameOf(u.id)).join("、")+"。可在角色覆盖提示查看。"));
   if ($("teamstats").open) teamTable();
+  if($("actionsView").open) actionTimeline();
 }
+function actionTimeline(){
+  const id=Number(subject)||selected;
+  $("actionRows").innerHTML=results.map((r,i)=>{
+    const rows=(r.logs||[]).filter(x=>x.id===id && x.label.startsWith("自然 · "));
+    return '<div class="action-lane"><b style="color:'+colors[i]+'">'+esc(state.builds[i].name)+'</b><span>'+
+      (rows.map(x=>'<button data-time="'+x.av+'" title="'+esc(x.label)+'">'+number(x.av,3)+'</button>').join(" ")||"窗口内无自然行动")+"</span></div>";
+  }).join("");
+  $("actionOwner").textContent=nameOf(id)+" · 自然行动时刻（AV）";
+}
+$("actionsView").ontoggle=()=>{if($("actionsView").open)actionTimeline();};
+$("actionRows").onclick=e=>{const v=e.target.dataset.time;if(v!=null){cursor=Number(v);draw();}};
 function teamTable() {
   const z = results[+$("statbuild").value],
-    keys = ["damage", "front", "back", "shared", "speed", "atk", "hp", "def", "energy", "be", "crit", "cd"];
+    keys = ["damage", "front", "back", "shared", "speed","actionSpeed","waitAV","turns", "atk", "hp", "def", "energy", "be", "crit", "cd"];
   $("teamtable").innerHTML =
     "<thead><tr><th>角色</th>" +
     keys.map((k) => "<th>" + mNames[k] + "</th>").join("") +
     "</tr></thead><tbody>" +
-    state.team
+    combatTeam()
       .map(
         (u) =>
           "<tr><td>" +
@@ -836,7 +923,7 @@ $("exportcurves").onclick = () => {
   for (const [i, z] of results.entries())
     if (z.line)
       for (const step of z.line)
-        for (const u of state.team)
+        for (const u of z.units)
           rows.push([
             state.builds[i].name,
             step.t,
@@ -869,15 +956,15 @@ function draw() {
     H = h - T - B,
     maxT = state.options.av;
   p.setAttribute("viewBox", "0 0 " + w + " " + h);
-  if (!state.team.length) {
-    p.onpointerdown = p.onpointermove = null;
-    shape(p, "text", { x: w / 2, y: h / 2, "text-anchor": "middle", fill: "#547078", "font-size": 14 }, "选择角色后显示行动值曲线");
-    readout();
-    return;
-  }
-  const ts = [...new Set([0, maxT, ...results.flatMap((r) => r.line?.map((z) => z.t) || [])])].sort(
+  let ts = [...new Set([0, maxT, ...results.flatMap((r) => r.line?.map((z) => z.t) || [])])].sort(
     (a, b) => a - b,
   );
+  if(["waitAV","distance"].includes(metric)){
+    const knots=ts;
+    ts=knots.flatMap((t,i)=>i && t>knots[i-1]?[
+      ...(axis==="ratio"?Array.from({length:7},(_,j)=>knots[i-1]+(t-knots[i-1])*(j+1)/8):[]),
+      t-Math.min(1e-8,(t-knots[i-1])/2),t]:[t]);
+  }
   const series = results.map((r) =>
     ts.map((t) => {
       const v = value(r, t);
@@ -954,6 +1041,7 @@ function draw() {
       if (!on) {
         path += "M" + x + " " + y;
         on = true;
+      } else if(["waitAV","distance"].includes(metric)){path+="L"+x+" "+y;
       } else if (metric === "energy" && axis === "value" && subject !== "team" && subject !== "trait") {
         const prev = S.at(results[i].line, ts[j - 1]),
           u = prev.units[subject];
@@ -1072,7 +1160,7 @@ function eventFilters() {
     b,
   );
   $("eventactor").innerHTML = opts(
-    [["all", "所有来源"], ["0", "羁绊本体"], ["-2","投资策略本体"], ...state.team.map((x) => [x.id, nameOf(x.id)])],
+    [["all", "所有来源"], ["0", "羁绊本体"], ["-2","投资策略本体"], ...combatTeam().map((x) => [x.id, nameOf(x.id)])],
     a,
   );
   if (!$("events").hidden) eventList();
@@ -1105,7 +1193,7 @@ function eventList() {
     list
       .slice(page * size, (page + 1) * size)
       .map(
-        (x) =>
+        (x,i) =>
           "<tr><td>" +
           number(x.av, 4) +
           "</td><td>" +
@@ -1117,7 +1205,7 @@ function eventList() {
           "</td><td>" +
           number(x.power, 2) +
           "</td><td>" +
-          number(x.amount, 2) +
+          (x.formula || x.advance || x.speedChange?'<button type="button" class="packet" data-log="'+(page*size+i)+'">'+(x.advance?"拉条明细":x.speedChange?"变速明细":number(x.amount,2))+'</button>':number(x.amount,2)) +
           "</td></tr>",
       )
       .join("") +
@@ -1128,7 +1216,30 @@ for (const k of ["eventbuild", "eventactor", "eventfilter"])
     page = 0;
     eventList();
   };
+$("closePacket").onclick=()=>$("packetDialog").close();
+function packetDetail(x) {
+  const n=v=>Number(v).toLocaleString("zh-CN",{maximumSignificantDigits:13});
+  const list=parts=>'<dl class="factors">'+(parts||[]).map(([k,v])=>'<dt>'+esc(k)+'</dt><dd>'+n(v)+'</dd>').join("")+'</dl>';
+  $("packetTitle").textContent=x.actor+" · "+x.label;
+  let body="<p>"+number(x.av,6)+" AV"+(x.trigger?" · "+esc(x.trigger):"")+"</p>";
+  if(x.speedChange){
+    const a=x.speedChange;
+    body+=list([["原行走速度",a.before],["新行走速度",a.after],["事件结算后剩余距离",a.distance],["按原速度预计出手 AV",a.from],["按新速度预计出手 AV",a.to],["单独变速折合提前 AV",a.saved]])+"<p>两次预测使用相同剩余距离。后续变速和拉条会继续改变出手时刻。</p>";
+  }else if(x.advance){
+    const a=x.advance;
+    body+=list([["当前行走速度",a.speed],["提前比例",a.rate],["原距离",a.before],["剩余距离",a.after],["原预计行动 AV",a.from],["新预计行动 AV",a.to],["本次折合提前 AV",a.saved]])+
+      "<p>新距离 = max(0, 原距离 − 10000 × 提前比例)。折合提前 AV = 实际扣除距离 ÷ 当前行走速度。</p>";
+  }else{
+    const f=x.formula;
+    if(f.origin)body+="<p class=footnote>"+esc(f.origin)+"</p>";
+    body+=(f.baseParts?.length?"<h3>基数</h3>"+list(f.baseParts)+'<p class="equation">'+f.baseParts.map(p=>n(p[1])).join(" × ")+' = '+n(f.factors[0][1])+"</p>":"")+
+      "<h3>本次结算</h3>"+list(f.factors)+'<p class="equation">'+f.factors.map(p=>n(p[1])).join(" × ")+" = <b>"+n(x.amount)+"</b></p>"+
+      (f.inputs?.length?'<details><summary>查看乘区输入</summary>'+list(f.inputs)+'<p>防御区 = (攻击方等级 + 20) ÷ [(攻击方等级 + 20) + (目标等级 + 20) × max(0, 1 − 减防及无视防御)]。抗性区 = 1 − clamp(目标抗性 − 穿透及减抗, −1, 0.9)。</p></details>':"");
+  }
+  $("packetBody").innerHTML=body;$("packetDialog").showModal();
+}
 $("log").onclick = (e) => {
+  if(e.target.dataset.log!==undefined){const x=filteredLog()[Number(e.target.dataset.log)];if(x)packetDetail(x);return;}
   if (e.target.id === "prev" || e.target.id === "next") {
     page += e.target.id === "prev" ? -1 : 1;
     eventList();
@@ -1142,8 +1253,8 @@ $("exportlog").onclick = () => {
     "战斗记录.csv",
     "\ufeff" +
       [
-        ["行动值", "归属", "动作", "类型", "触发者", "有效强度", "伤害"],
-        ...z.logs.map((x) => [x.av, x.actor, x.label, x.kind, x.trigger, x.power, x.amount]),
+        ["行动值", "归属", "动作", "类型", "触发者", "有效强度", "伤害","公式或行动提前明细"],
+        ...z.logs.map((x) => [x.av, x.actor, x.label, x.kind, x.trigger, x.power, x.amount,JSON.stringify(x.formula||x.advance||x.speedChange||null)]),
       ]
         .map((row) => row.map(cells).join(","))
         .join("\r\n"),
@@ -1184,10 +1295,16 @@ $("traits").onclick=e=>{
   if(Object.keys(tier.all).length)detail+=row("全队属性",propertyList(tier.all));
   if(Object.keys(tier.member).length)detail+=row("仅羁绊成员",propertyList(tier.member));
   if(id===101002){
+  const {eligible,slots,pair}=S.danceSlots(DB,state.team,state.builds[active].cfg,state.options);
+  const dancers=i=>[[0,"自动"+(pair[i]?" · "+nameOf(pair[i]):"")],...eligible.filter(id=>id!==slots[1-i]).map(id=>[id,nameOf(id)])];
+    detail+='<div class="fieldgrid">'+sel("dance0", "本方案 · 第一位共舞者", dancers(0), slots[0]) +
+    sel("dance1", "本方案 · 第二位共舞者", dancers(1), slots[1])+'</div>';
     if(result.dancers.length){
       const p=S.at(result.line,cursor),[a,b]=result.dancers;
       detail+=row("当前共舞者",nameOf(a)+" ↔ "+nameOf(b))+
         row(number(cursor,3)+" AV · 实际转入",[[a,b],[b,a]].map(([from,to])=>nameOf(from)+" → "+nameOf(to)+"　前台与后台各 +"+number(p.units[to].shared,2)+" 强度，速度 +"+number(p.units[to].sharedSpeed,2)).join("\n"));
+      if ([a,b].some(uid=>state.builds[active].cfg[uid].gear.includes(dream)))
+        detail+=row("星徽与互供","首次共舞后，星徽提高持有者自身的前后台强度，这部分会参与向另一位舞伴的强度转化。星徽提供的固定速度只加给持有者。");
     }else detail+=row("共舞者","当前可共舞成员不足两位。");
   }
   if(id===100602 && result.merchant)detail+=row("本阵容商会加成",result.merchant.stars+" 名三星及以上成员，各商会成员幸运率、幸运伤害各 +"+number(result.merchant.luck*100,2)+"%");
@@ -1230,8 +1347,9 @@ $("traits").onclick=e=>{
   for(const r of t.remarks||[]) {
     if(r.condition==="RoleActivate" && !r.ids.some(i=>state.team.some(x=>x.id===i)))continue;
     if(r.condition==="EquipActivate" && !r.ids.some(i=>state.team.some(x=>state.builds[active].cfg[x.id].gear.includes(i))))continue;
+    if(r.condition==="LayerGreaterEqual" && tier.n<r.ids[0])continue;
     if(id===101002 && r.condition.startsWith("Effect") && !r.ids.some(x=>result.dancers.includes(x) || result.dancers.some(u=>state.builds[active].cfg[u].gear.includes(x))))continue;
-    detail+=row("触发条件",readableMechanic(r.text));
+    detail+=row("触发条件",readableMechanic(r.tierText?.[tier.n] ?? r.text));
   }
   if(result.warnings.some(w=>w==="羁绊专属行为："+t.name))detail+=row("模拟覆盖","已读取该档成员与全队属性，部分专属行为仍待校准。");
   detail+=recordEvidence("tiers",id+"/"+tier.n,"核对当前档属性")+recordEvidence("traits",id+"/"+tier.n,"核对当前档行为参数");
@@ -1239,6 +1357,12 @@ $("traits").onclick=e=>{
 };
 $("closeTrait").onclick=()=>$("traitDialog").close();
 $("traitDetail").onchange=e=>{
+  if(/^dance[01]$/.test(e.target.id)){
+    const cfg=state.builds[active].cfg, {slots,eligible}=S.danceSlots(DB,state.team,cfg,state.options);
+    const id=e.target.id,value=Number(e.target.value);if(value && !eligible.includes(value))return;
+    slots[Number(id.slice(-1))]=value;cfg.dancers=slots;globalChange();
+    $("traits").querySelector('[data-trait="101002"]')?.click();$(id)?.focus();return;
+  }
   if(e.target.id==="freedStars" || /^garden\d+$/.test(e.target.id)){
     const cfg=state.builds[active].cfg;
     if(e.target.id==="freedStars"){if(!e.target.checkValidity())return;cfg.freedStars=Number(e.target.value);}
@@ -1327,6 +1451,7 @@ function reference() {
       files.locallyIndexed +
       " 个行为文件的路径匹配本机索引。脚本的可读形式来自同版本公开客户端导出。</p>" +
       "<h3>本机数值与运算指令</h3>" +
+      row("赛季来源", "入画奇航 4.7.0，赛季 2、子赛季 1，活动模块 7110101。打包时核对赛季角色、星级与站位、后台星魂、装备、羁绊档位、投资环境和策略。主角光环使用本版本共用表。") +
       row("设计数据包", counts.stars + " 个星级行、" + counts.growth + " 个角色成长模板、" + counts.cones +
         " 个光锥成长模板、" + counts.main + " 套试用主词条和 " + counts.sub + " 套副词条。" +
         counts.skills + " 个技能等级参数行、" + counts.gear + " 件装备与改件、" + counts.sets + " 条套装规则、" +
@@ -1336,15 +1461,17 @@ function reference() {
         " 条表达式在本机匹配了运算码、常数及变量编号。同一能力内按表达式去重；匹配位置在能力名附近 32 KiB 范围。事件分支和先后另外依行为树建模。\n" +
         files.behavior.file + "\nSHA-256 " + files.behavior.sha256) +
       "<h3>当前战斗场景</h3><p>单个无限生命首领，独立行动条，可削韧。参考生命供百分比伤害读取。木桩按基础仇恨从前台抽取单体，或按设置攻击全体前台。普通受击回能乘能量恢复效率，满能时可以在同一行动值施放终结技。选敌与状态命中各有独立随机序列。此场景模拟受击事件，省略扣血、反击、击杀回能和跨波换怪。暴击与幸运按期望计算。</p>" +
-      "<h3>伤害与归属</h3><p>可解析的普攻、战技和终结技按主目标分段，其他有明确数值的技能采用技能表倍率估算。直伤乘入有效攻击或技能指定属性、增伤、期望暴击、等级防御、抗性、易伤、韧性状态、对应站位强度与独立倍率。持续伤害按施加者记账。击破与超击破使用等级基数、韧性和击破特攻。多数持续效果取触发时的面板；部分技能在游戏中的快照、逐段抢破及同帧优先级可能改变名次。</p>" +
+      "<h3>伤害与归属</h3><p>昔涟的首波被动伤害整次排除。战斗中触发的昔涟结界真实伤害随触发角色记录。欢愉按等级伤害基数、欢愉度、增笑、笑点系数及适用乘区结算。</p><p>可解析的普攻、战技和终结技按主目标分段，其他有明确数值的技能采用技能表倍率估算。直伤乘入有效攻击或技能指定属性、增伤、期望暴击、等级防御、抗性、易伤、韧性状态、对应站位强度与独立倍率。持续伤害按施加者记账。击破与超击破使用等级基数、韧性和击破特攻。多数持续效果取触发时的面板；部分技能在游戏中的快照、逐段抢破及同帧优先级可能改变名次。</p>" +
       "<h3>已接入的数据与执行差异</h3><p>63 个角色条目、34 项羁绊、146 件装备与改件、64 套遗器与位面。" +
       DB.roles.reduce(
-        (n, r) => n + Object.keys(r.frontHits || {}).length + Object.keys(r.backHits || {}).length,
+        (n, r) => n + Object.values(r.stars).reduce((v,star)=>v+Object.values(star.behavior||{}).reduce((k,i)=>k+Object.keys(r.behaviorVariants[i].hits).length,0),0),
         0,
       ) +
-      " 个单目标动作序列及 " +
+      " 个按角色、星级及站位绑定的单目标动作序列及 " +
       DB.roles.filter((r) => r.backSpeedParam).length +
-      " 处后台速度绑定从行为树编译。羁绊通用队伍和成员属性、装备常驻属性、套装静态差值、星魂表内属性与技能改写分别读取。专属处理包括梦境交织、深红荆棘、击破、后台大丽花、黄泉及流萤等。目前另调度神君、账账、浮元和长夜。其他召唤物、欢愉、部分随机装备与支持角色的专属行为仍有缺项。方案曲线是已实现部分的合计，未获得逐角色游戏战报校验。</p>" +
+      " 处后台速度绑定从行为树编译。羁绊通用队伍和成员属性、装备常驻属性、套装静态差值、星魂表内属性与技能改写分别读取。专属处理包括梦境交织、深红荆棘、击破、后台大丽花、黄泉及流萤等。目前另调度神君、账账、浮元、长夜、晴空乐手和协奏倒计时。其他召唤物、欢愉、部分随机装备与支持角色的专属行为仍有缺项。方案曲线是已实现部分的合计，未获得逐角色游戏战报校验。</p>" +
+      '<details><summary>全部角色的机制检查（按站位）</summary><p>下列检查使用同一单目标木桩。每档星级依次测试 E0 至 E6，另在试用星级测量同命途五星光锥的叠影一与五。数字展示运行覆盖范围，实机误差需同阵容战报校准。</p>'+
+      DB.roles.map(r=>'<details><summary>'+esc(r.name)+'</summary>'+Object.keys(mechanismAudit.roles[r.id]||{}).map(side=>'<h4>'+sideName(side)+'</h4>'+roleAudit(r,side)).join("")+'</details>').join("")+'</details>'+
       "<h3>本阵容各方案</h3>" +
       state.builds
         .map(
@@ -1365,6 +1492,7 @@ function reference() {
       esc(files.sha) +
       "</p>" +
       [
+        "ExcelOutput/ElationBasicLevelDamage.json · 普通欢愉公式参照 Fribbels/hsr-optimizer 2924a887 的 ElationDamageFunction",
         "ExcelOutput/GridFightRoleStar.json",
         "ExcelOutput/ActivityAvatarPromotion.json",
         "ExcelOutput/GridFightRankSkillModify.json",
@@ -1401,6 +1529,8 @@ function reference() {
       r.cost +
       " 费</span></div>" +
       statsHTML(sh) +
+      (star.frontResource ? row("前台特殊资源 · "+c.star+" 星", "上限 "+number(star.frontResource.max,0)+"，来自 GridFightFrontSpecialSP。"+
+        (r.aid===1407?"当前模拟仍缺少完整的新蕊获取与终结技触发。":"")) : "") +
       recordEvidence("growth", r.aid, "角色六突破成长") +
       recordEvidence("cones", r.trial.coneId, "试用光锥六突破成长") +
       recordEvidence("main", r.trial.mainId, "试用主词条") + recordEvidence("sub", r.trial.subId, "试用副词条") +
@@ -1430,10 +1560,10 @@ function reference() {
       Object.keys(r.stars).map((n) => recordEvidence("stars", r.id + "/" + n, n + " 星基础属性")).join("") +
       '<div class="cols2">' +
       [
-        ["前台", star.fs, r.fr, r.frontHits],
-        ["后台", star.bs, r.br, r.backHits],
+        ["前台", star.fs, r.fr, r.behaviorVariants?.[star.behavior?.front]?.hits??r.frontHits],
+        ["后台", star.bs, r.br, r.behaviorVariants?.[star.behavior?.back]?.hits??r.backHits],
       ]
-        .filter(([name]) => r.side === "Both" || name === sideName(r.side))
+        .filter(([,skills])=>skills.length)
         .map(
           ([name, skills, ranks, hits]) =>
             "<div><h3>" +
@@ -1467,7 +1597,7 @@ function reference() {
         )
         .join("") +
       "</div><h3>专属被动入口与回调</h3>" +
-      [["前台",r.frontPassives],["后台",r.backPassives]].flatMap(([label,ps])=>(ps||[]).map(p=>
+      [["前台",r.behaviorVariants?.[star.behavior?.front]?.passives??r.frontPassives],["后台",r.behaviorVariants?.[star.behavior?.back]?.passives??r.backPassives]].flatMap(([label,ps])=>(ps||[]).map(p=>
         row(label+" · "+p.key,(p.entry||"未匹配入口")+"\n"+
         (p.found?"行为回调："+(p.events.join("、")||"无本地回调"):"入口行为未解析")+"\n直接执行的常驻属性："+(p.rules.map(v=>v.property+(v.scope==="team"?"（全队）":"（自身）")).join("、")||"无自动绑定")))).join("")+
       "<p class='footnote'>回调名称供查源码。带条件的触发与角色专属处理需结合战斗记录核对。</p><h3>行为文件</h3>" +
@@ -1504,8 +1634,12 @@ function reference() {
     out += Object.keys(DB.scripts).filter((p) => t.layers.some((l) => l.ability && DB.scripts[p].abilities.includes(l.ability))).map(scriptEvidence).join("");
     if(t.id===100602)out+=Object.entries(DB.scenario.merchantRewards).map(([n,title])=>row(n+" 名三星及以上商会成员",title)).join("")+
       row("首波激光","六名三星及以上成员时创建中立事件 62620。单目标五段，各取事件自身生命上限的 1000 倍。参考关卡第 1 难度组、90 级，基础生命 90，生命倍率 236.53471。");
-    if (t.remarks?.length) out += "<h3>羁绊说明表中的触发条件</h3>" + t.remarks.map((r) =>
-      row(r.ids.map((i) => role(i)?.name || DB.gear[i]?.name || "").filter(Boolean).join(" / ") || "羁绊说明", r.text)).join("");
+    if (t.remarks?.length) out += "<h3>羁绊说明表中的触发条件</h3>" + t.remarks.map((r) => {
+      const label=r.ids.map((i) => role(i)?.name || DB.gear[i]?.name || "").filter(Boolean).join(" / ") || "羁绊说明";
+      if(!r.tierText)return row(label,readableMechanic(r.text));
+      return Object.entries(r.tierText).filter(([n])=>r.condition!=="LayerGreaterEqual" || +n>=r.ids[0])
+        .map(([n,text])=>row(label+" · "+n+" 档",readableMechanic(text))).join("");
+    }).join("");
     if (t.external?.length) out += row("引用的外部规则 · 正文待取得", t.external.join("\n"));
   } else if (type === "set") {
     const s = DB.sets[k];
@@ -1526,7 +1660,7 @@ function reference() {
         "试用光锥 · " + r.trial.cone,
         rows.some((x) => x.id === r.trial.coneId)
           ? "匹配后台转化表。"
-          : "后台转化表没有这把试用光锥的绑定，默认只保留光锥基础成长。战斗条件内可以对照普通光锥效果。",
+          : "这把试用光锥在此角色的后台站位提供光锥基础生命、攻击与防御。",
       ) +
       rows
         .map((x) =>
@@ -1552,7 +1686,8 @@ function reference() {
           .map((s) => row(s.name + " · Lv." + s.level, s.text + "\n" + s.params.join(" / ")))
           .join("");
   }
-  if(type==="scope")out+=$("desktopLicense").innerHTML;
+  if(type==="scope")out+=row("装备图像","本版收录可逐项对应的游戏装备图像。来源：23swccp/CurrencyWarsKit，提交 e11e7ca792a04301ece47c0999a7bddcd3e805ba。")+$("desktopLicense").innerHTML;
+  if(type==="gear" && IMG["gear"+$("libitem").value])out='<img width="60" height="60" alt="装备图标" src="'+IMG["gear"+$("libitem").value]+'">'+out;
   $("reference").innerHTML = out;
 }
 $("libfilter").oninput = library;

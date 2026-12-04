@@ -11,25 +11,25 @@ const LightCones = (() => {
     22001:"战技后的治疗量待校准。",22003:"实际损血、治疗和暴伤刷新待校准。",23002:"受击增伤已计，实际回复待校准。",
     23003:"友方终结技按本季技能目标识别，下一行动按角色自然回合判定。",
     23009:"受击已计，特殊角色主动扣血分支待校准。",23011:"持续增伤依赖完整扣血与波次治疗事件。",23012:"未逐段抽样非暴击。",
-    23013:"记录实际治疗量及转化附伤待校准。",23014:"队友受击已计，主动扣血触发待校准。",
-    23017:"最低血量治疗、对应攻击加成待校准。",23021:"已计开场及普攻回点，特殊技能的回点待校准。",23023:"追击易伤已计，授盾时的暴伤待校准。",
-    23039:"消耗生命上限与当次增伤依赖实际可消耗的生命。",23040:"忆灵消失拉条已计，实际损血给的无视防御待校准。",
-    23042:"常驻速度已计，全队扣血及忆灵附伤待校准。",23047:"魂迷按已建模且可定位施加者的负面状态计数。",
+    23013:"记录实际治疗量及转化附伤待校准。",23014:"队友受击及接入生命消耗事件的技能可叠月蚀。",
+    23017:"已计终结技触发的最低生命比例治疗及叠攻，其他角色的主动治疗覆盖仍有限。",23021:"已计开场及普攻回点，特殊技能的回点待校准。",23023:"追击易伤及已接入授盾事件的暴伤已计。",
+    23039:"本次消耗按模型当前生命结算。木桩普攻仅触发受击回能。",23040:"忆灵消失拉条已计，实际损血给的无视防御待校准。",
+    23042:"全队扣血、受支持忆灵的附伤及易伤已计；忆灵独立属性尚未全部复原。",23047:"魂迷按已建模且可定位施加者的负面状态计数。",
     23049:"仅已调度的忆灵能触发夜色与消失回能。",23051:"卫戍增伤已计，实际治疗待校准。",
     23052:"忆灵技的敌我目标判定待逐技能校准。",23053:"已计战技点上限，完整欢愉回合与推流待校准。",23055:"对友方全体施放的欢愉技待校准。",
     23057:"欢愉技、笑点与自选目标终结技待校准。",23058:"回能效率已计，欢愉技易伤待校准。",
-    23060:"常驻无视防御已计，助战技专属触发链待校准。",23061:"同一回合累计消耗四点战技点的特殊轮转待校准。",
-    23064:"已计开局回点，不同欢愉技的识别待校准。",23065:"基础速度已计，单体辅助技能、笑点及全队无视防御待校准。",
+    23060:"已计无视防御、助战回能、启航叠层与助战及终结技增伤。队友特殊追加助战的完整次数待校准。",23061:"同一回合累计消耗四点战技点的特殊轮转待校准。",
+    23064:"已计开局回点，不同欢愉技的识别待校准。",23065:"基础速度、对其他单体施放战技后的全队无视防御已计。笑点尚未接入完整阿哈时刻。",
     24002:"木桩未逐段扣血及消耗护盾。"
   };
   const add=(st,k,v)=>{st[k]=(st[k]||0)+v;};
   const gaugeExempt=new Set([1220,1308,1407,1408,1415,1506,1511]);
   const energy=(u,n,fixed=false)=>{if(u.maxSP && !(u.side==="Front" && gaugeExempt.has(u.aid))) u.energy=Math.min(u.maxSP,u.energy+n*(fixed?1:(u.panel.err||1)));};
-  const advance=(b,u,rate,source)=>{u.dist=Math.max(0,u.dist-10000*rate);b.row(u,source+" · 行动提前 "+ +(100*rate).toFixed(3)+"%",0,"","光锥");};
+  const advance=(b,u,rate,source)=>b.advance(u,rate,source,b.coneActor);
   const turns=u=>u.lc.finished||0;
   const active=(u,key)=>turns(u)<(u.lc[key]||0);
   const buff=(u,key,n)=>{u.lc[key]=turns(u)+n;};
-  const petPresent=(b,u)=>u.r.path==="Memory" && b.petDist.has(u.id);
+  const petPresent=(b,u)=>u.r.path==="Memory" && (b.petDist.has(u.id)||!!u.petHere);
   const allyBuff=(b,owner,key,n)=>{for(const u of b.u)buff(u,key+owner.id,n);};
   function random(b) {
     b.coneRng=(Math.imul(1664525,b.coneRng??b.o.seed)+1013904223)>>>0;
@@ -91,6 +91,7 @@ const LightCones = (() => {
       case 23005: if(active(u,"hitBuff"))add(st,"DefenceAddedRatio",p[2]);break;
       case 23006: add(st,"SpeedAddedRatio",Math.min(u.attacks,p[3])*p[2]);break;
       case 23015: if(active(u,"dragon")){add(st,"AttackAddedRatio",(u.lc.dragons||0)*p[3]);add(st,"SPRatioBase",(u.lc.dragons||0)*p[4]);}break;
+      case 23023: if(active(u,"providedShield"))add(st,"CriticalDamageBase",p[1]);break;
       case 23022: add(st,"AttackAddedRatio",(u.lc.prophet?.size||0)*p[1]);break;
       case 23026: add(st,"SPRatioBase",(u.lc.songs||0)*p[0]);if(active(u,"cadenza"))add(st,"AttackAddedRatio",p[3]);break;
       case 23027: if((st.BreakDamageAddedRatioBase||0)>=p[1])add(st,"SpeedAddedRatio",p[3]);break;
@@ -106,6 +107,7 @@ const LightCones = (() => {
     const once=(key,prop,n)=>{const k=key+":"+prop;if(n>(unique[k]||0)){add(st,prop,n-(unique[k]||0));unique[k]=n;}};
     for(const v of b.coneUsers){
       const a=v.coneParams;
+      if(v.coneId===23017 && active(u,"fright"+v.id))add(st,"AttackAddedRatio",(u.lc["frightStacks"+v.id]||0)*a[2]);
       switch(v.coneId){
         case 20005: once(v.coneId,"AttackAddedRatio",a[0]);break;
         case 20019: if(turns(u)<a[1])add(st,"SpeedDelta",a[0]);break;
@@ -163,6 +165,9 @@ const LightCones = (() => {
   function damage(b,u,kind,element,neg) {
     const id=u.coneId,p=u.coneParams,q=u.panel,l=u.lc, target=targets(b,kind);
     let {def,vul,cd}=target,bonus=0,crit=0,breakBonus=0;
+    def+=b.ahaConeIgnore||0;
+    def+=Math.max(0,...b.coneUsers.filter(v=>v.coneId===23061 && turns(v)<(v.lc.royalUntil||0)).map(v=>v.coneParams[4]));
+    if(id===23061 && kind==="skill" && turns(u)<(l.royalUntil||0))bonus+=p[1];
     const br=kind==="break" || kind==="super";
     for(const v of b.coneUsers){
       const a=v.coneParams;
@@ -208,6 +213,8 @@ const LightCones = (() => {
       case 23036: if(kind==="basic" && l.weave>=p[1])bonus+=p[1]*p[2];break;
       case 23037: if(["skill","ult"].includes(kind) && active(u,"inquire"))bonus+=p[3];break;
       case 23041: if(l.implanted && [...l.implanted].some(e=>b.implants.has(e)))bonus+=p[2];break;
+      case 23039: if(l.inAction && l.kind===kind)bonus+=l.bloodSkillBonus||0;break;
+      case 23040: if(active(u,"deathFlower"))def+=p[1];break;
       case 23044: def+=p[1];break;
       case 23049: if(l.night)bonus+=p[2];break;
       case 23060: def+=p[6];break;
@@ -240,6 +247,13 @@ const LightCones = (() => {
     const p=u.coneParams,l=u.lc,id=u.coneId;
     l.pet=pet && u.r.path==="Memory";
     l.kind=kind;
+    if(!pet && id===23039 && ["skill","ult"].includes(kind)){
+      const loss=b.consumeHP(u,p[1],u);
+      l.bloodSkillBonus=p[2]+(loss>p[3]?p[4]:0);
+    }else l.bloodSkillBonus=0;
+    if(!pet && id===23042 && ["basic","skill","ult"].includes(kind)){
+      for(const v of b.u)l.rainbowLoss=(l.rainbowLoss||0)+b.consumeHP(v,(v.hpFraction??1)*p[1],u);
+    }
     if(l.pet){if(id===20022)l.memory=Math.min(p[1],(l.memory||0)+1);if(id===23049)l.night=true;}
     if(kind==="ult" && !pet){
       if(id===20020)buff(u,"ultAtk",p[1]);
@@ -257,7 +271,7 @@ const LightCones = (() => {
   function contact(b,u,kind) {
     const id=u.coneId,l=u.lc,p=u.coneParams;
     if(kind==="true")return;
-    if(id===23022){l.prophet??=new Set();for(const d of b.dot.values())l.prophet.add(d.ele);if(b.swan)l.prophet.add("Wind");}
+    if(id===23022){l.prophet??=new Set();const old=l.prophet.size;for(const d of b.dot.values())l.prophet.add(d.ele);if(b.swan)l.prophet.add("Wind");if(l.prophet.size!==old)b.statsDirty=true;}
     if((kind==="super" || kind==="break") && id===23025)mark(b,"溃败",p[3],{owner:u.id,slow:p[2]});
     if(!["basic","skill","ult","follow"].includes(kind) || !l.inAction || l.contacted)return;
     l.contacted=true;
@@ -267,7 +281,19 @@ const LightCones = (() => {
   function after(b,u,kind,attacked,applied,pet,natural,skill) {
     const id=u.coneId,l=u.lc,p=u.coneParams;
     const target=!pet && ["skill","ult"].includes(kind) && singleSupport(skill)?b.supportTarget(u):null;
+    if(!pet && kind==="ult")for(const healer of b.coneUsers)if(healer.coneId===23017){
+      const patients=b.u.filter(v=>v.side==="Front").sort((a,c)=>(a.hpFraction??1)-(c.hpFraction??1));
+      const patient=patients[0];if(patient)b.heal(healer,patient,patient.panel.hp*healer.coneParams[1]);
+    }
+    if(id===23042 && pet && attacked){
+      if(l.rainbowLoss>0)b.hit(u,"additional",()=>b.damageBase([["累计消耗生命",l.rainbowLoss],["忆灵附加倍率",p[5]]]),"愿虹光永驻天空 · 忆灵附加");
+      l.rainbowLoss=0;mark(b,"虹光易伤",p[4],{vul:p[3]});applied=true;
+    }
     if(target){
+      if(id===23065 && target!==u && kind==="skill"){
+        b.ahaConeIgnore=Math.max(b.ahaConeIgnore||0,p[3]);
+        if(turns(u)>=(l.laughAfter||0)){b.addPunch(p[1]);l.laughAfter=turns(u)+p[2];}
+      }
       if(id===23034){
         energy(u,p[0]);const key="hymns"+u.id;
         target.lc[key]=Math.min(p[2],(active(target,"hymn"+u.id)?target.lc[key]:0)+1);
@@ -279,7 +305,7 @@ const LightCones = (() => {
     }
     if(!pet && kind==="basic"){
       if(id===20015)advance(b,u,p[0],u.coneName);
-      if(id===20018 && l.ambush){l.ambush=false;b.hit(u,"basic",u.panel.atk*p[0],"匿影附加伤害");}
+      if(id===20018 && l.ambush){l.ambush=false;b.hit(u,"basic",()=>(b.damageBase([["攻击力",u.panel.atk],["技能参数",p[0]]])),"匿影附加伤害");}
       if(id===23028)buff(u,"ignoreUntil",p[6]);
       if(id===23033 && l.ninja && ++l.ninjaBasics===2){l.ninja=false;advance(b,u,p[2],u.coneName);}
       if(id===23021 && natural && ++l.sparks>=p[3]){l.sparks=0;buff(u,"mask",p[2]);}
@@ -315,8 +341,8 @@ const LightCones = (() => {
     if(id===21036 && !pet && ["basic","skill","ult"].includes(kind))b.lcChild={id:u.id,kind};
     if(attacked){
       if((id===20012 || id===21004) && l.energyTurn!==u.turns){l.energyTurn=u.turns;energy(u,id===20012?p[0]:p[1]);}
-      if(id===21029 && ["basic","skill"].includes(kind))b.hit(u,kind,u.panel.atk*p[0],"后会有期附加伤害");
-      if(id===21030 && kind==="ult")b.hit(u,"ult",u.panel.def*p[1],"这就是我啦！附加伤害");
+      if(id===21029 && ["basic","skill"].includes(kind))b.hit(u,kind,()=>(b.damageBase([["攻击力",u.panel.atk],["技能参数",p[0]]])),"后会有期附加伤害");
+      if(id===21030 && kind==="ult")b.hit(u,"ult",()=>(b.damageBase([["防御力",u.panel.def],["技能参数",p[1]]])),"这就是我啦！附加伤害");
       if(id===21048 && b.broken){if(l.energyTurn!==u.turns){l.energyTurn=u.turns;l.brokenHits=0;}if(l.brokenHits++<p[2])energy(u,p[1]);}
       if(id===22000 && defDown(b))energy(u,p[1]);
       if(id===23008)energy(u,p[2]);
@@ -353,12 +379,23 @@ const LightCones = (() => {
     l.pet=false;l.inAction=false;l.soulChecked=false;
     return applied || l.applied;
   }
+  function lostHP(b,u,actor){
+    if(u.coneId===23009)u.lc.hurt=true;
+    if(u.coneId===23040 && actor===u)buff(u,"deathFlower",u.coneParams[2]);
+    for(const v of b.coneUsers)if(v!==u && v.coneId===23014)v.lc.moon=Math.min(v.coneParams[1],(v.lc.moon||0)+1);
+  }
+  function healed(caster,u){
+    if(caster.coneId!==23017)return;
+    const k="fright"+caster.id,stacks="frightStacks"+caster.id,p=caster.coneParams;
+    u.lc[stacks]=Math.min(p[3],(active(u,k)?u.lc[stacks]||0:0)+1);buff(u,k,p[4]);
+  }
+  function shielded(caster){if(caster.coneId===23023)buff(caster,"providedShield",caster.coneParams[2]);}
   function struck(b,u){
     const p=u.coneParams,l=u.lc;
     for(const v of b.coneUsers)if(v!==u && v.coneId===23014)v.lc.moon=Math.min(v.coneParams[1],(v.lc.moon||0)+1);
     if(u.coneId===20012 && l.energyTurn!==u.turns){l.energyTurn=u.turns;energy(u,p[0]);}
     if(u.coneId===21016 && b.chance(u,p[1])){
-      b.applyDot(u,"宇宙市场灼烧",p[2],"Fire",p[3]);const dot=b.dot.get(u.id+":宇宙市场灼烧");dot.basis="def";dot.atk=u.panel.def;
+      b.applyDot(u,"宇宙市场灼烧",p[2],"Fire",p[3]);const dot=b.dot.get(u.id+":宇宙市场灼烧");dot.basis="def";
     }
     if(u.coneId===21024)buff(u,"lostBonus",1);
     if(u.coneId===23002 || u.coneId===23005)buff(u,"hitBuff",1);
@@ -373,6 +410,6 @@ const LightCones = (() => {
       }
     }
   }
-  return {limits,init,opening,stats,targets,slow,damage,before,after,contact,startTurn,petLost,summon,struck,broken,energy,singleSupport,soul};
+  return {limits,lostHP,healed,shielded,init,opening,stats,targets,slow,damage,before,after,contact,startTurn,petLost,summon,struck,broken,energy,singleSupport,soul};
 })();
 if(typeof module!=="undefined")module.exports=LightCones;
