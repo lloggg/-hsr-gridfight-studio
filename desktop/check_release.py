@@ -58,6 +58,9 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp,sync_playwri
   assert page.url=='https://app.gridfight.example/index.html'
   page.context.set_offline(True)
   assert page.locator('#preset').count()==0 and page.evaluate('state.team.length')==0
+  credit=page.locator("footer.project-watermark")
+  expect(credit).to_have_text("lloggg")
+  assert credit.evaluate("el=>getComputedStyle(el).position==='static' && getComputedStyle(el).textAlign==='right'")
   cal=page.locator('[data-tab="calibration"]');cal.click()
   items=page.evaluate('JSON.parse(document.querySelector("#calibrationData").textContent)')
   assert len(items)==len({x['id'] for x in items})

@@ -706,3 +706,11 @@ dialog::backdrop {
 #calList{max-height:540px;overflow:auto;display:grid;gap:4px}#calList button{text-align:left;padding:8px 12px;height:auto}#calList small{display:block;color:#48615d}#calList [aria-pressed=true]{background:#d6ede5;border-color:#207267}
 #calDetail{border-left:2px solid #b7d8c9;padding:0 18px}#calDetail label{display:grid;gap:4px;margin:12px 0}#calDetail textarea{width:100%;font:inherit;padding:8px;border:1px solid #9dafa9;border-radius:5px;resize:vertical}#calDetail p{white-space:pre-wrap;overflow-wrap:anywhere}
 @media(max-width:800px){.cal-grid{grid-template-columns:1fr}#calList{max-height:180px}}
+
+.project-watermark {
+  max-width: 1550px;
+  margin: 0 auto;
+  padding: 0 clamp(16px, 3.5vw, 58px) 14px;
+  color: var(--muted);
+  text-align: right;
+}
