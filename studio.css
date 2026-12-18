@@ -372,6 +372,27 @@ details[open] > summary {
   height: 244px;
   position: relative;
 }
+#curveInfo:not([hidden]){display:flex;gap:9px;align-items:center;flex-wrap:wrap;margin:10px 0 4px;padding:9px 12px;border-radius:6px;background:#eef5f4;font-size:12px;color:var(--blue)}
+#curveInfo>div{flex:1;min-width:190px}
+#curveInfo button{padding:5px 9px;font-size:12px}
+#bossCheck{border:1px solid var(--line);padding:10px 12px;border-radius:7px;font-size:12px;line-height:1.65;font-variant-numeric:tabular-nums}
+#bossCheck .checkLine{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#bossCheck .checkLine>div{flex:1;min-width:205px}
+#bossCheck button{font-size:12px;padding:5px 9px}
+#bossInputs,#bossLedger,#bossScenarios p{color:var(--muted)}
+#bossCheck .incomplete{color:#984c11;font-weight:600}
+#bossLedger{padding-top:5px;border-top:1px solid var(--line);margin-top:6px}
+#bossScenarios{max-width:100%;overflow-x:auto;padding-top:9px}
+#bossScenarios p{margin:4px 0 8px;white-space:normal}
+#bossScenarios table{width:100%;font-size:12px;white-space:nowrap}
+#bossScenarios td,#bossScenarios th{padding:6px 7px}
+#bossScenarios tbody tr:first-child{background:#eef5f4;color:var(--blue)}
+#bossScenarios .survives{color:#984c11}
+#bossScenarios td:last-child{font-weight:600}
+#curveHint{color:var(--muted);margin-top:3px;line-height:1.5}
+#avQuery[hidden],#hitQuery[hidden]{display:none}
+#hitNumber{width:88px}
+#difficultyBreakdown,#groupNote{margin:0}
 #plot {
   height: 100%;
   width: 100%;
@@ -713,4 +734,78 @@ dialog::backdrop {
   padding: 0 clamp(16px, 3.5vw, 58px) 14px;
   color: var(--muted);
   text-align: right;
+}
+
+.enemy-card{padding:.7rem;border:1px solid #adbfba;border-radius:.5rem;background:#fafcf9;min-width:0}
+.math-bar{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;margin-top:.85rem}
+.math-link{border:0;background:transparent;color:#066977;padding:.18rem .25rem;text-align:left;text-decoration:underline dotted;text-underline-offset:3px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.enemy-card .factors dd{text-align:right}.math-link:hover{background:#e0f1f0}
+#enemyMath{width:min(890px,96vw);max-height:90vh;overflow:auto;color:#183c41;font-variant-numeric:tabular-nums}
+#enemyMath .secttitle{margin-bottom:.7rem}#mathTools:not([hidden]){display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:.7rem}
+#mathTools select,#mathTools label{min-width:0;width:100%}
+.math-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(146px,45%),1fr));gap:.4rem}
+.math-stat{background:#f4f8f6;border:1px solid #d8e5de;text-align:left;padding:.5rem .65rem;min-width:0;overflow-wrap:anywhere}
+.math-stat small,.math-stat b{display:block;color:inherit}.math-stat b{margin-top:.14rem}
+.math-stat[aria-pressed=true]{background:#09686d;color:white;border-color:#09686d}
+.math-sub,.math-op small{color:#47616a}
+#mathProof{padding:.9rem 1rem;margin:.9rem 0;background:#f6f9f8;border-left:3px solid #187a78}
+#mathProof p,#mathProof h3{margin:.35rem 0}#mathProof .equation{padding:.45rem .7rem;margin-bottom:.45rem}
+.math-op,.math-change,.math-flow{padding:.45rem .15rem;border-bottom:1px solid #d8e5de;overflow-wrap:anywhere}
+#mathBody,#packetBody{overflow-wrap:anywhere;line-height:1.55}#mathBody summary,#packetBody summary{color:#006675;cursor:pointer;text-align:left}
+.math-selected{background:#d9eeea;font-weight:bold}#mathBody table{width:100%;white-space:normal}
+.math-split{display:grid;grid-template-columns:minmax(280px,41%) minmax(0,1fr);gap:.9rem;margin:.65rem 0;align-items:start}
+.math-split .math-grid{grid-template-columns:1fr 1fr;max-height:52vh;overflow:auto;padding-right:.2rem}
+.math-split #mathProof{margin:0;max-height:52vh;overflow:auto;font-size:.93rem}
+.math-stat b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#mathProof table{font-size:.8rem}#mathProof td,#mathProof th{padding:.25rem}
+@media(max-width:760px){.math-split{grid-template-columns:minmax(0,1fr)}.math-split .math-grid{max-height:24vh}.math-split #mathProof{max-height:38vh}}
+.enemy-card summary{cursor:pointer}.enemy-head{display:flex;align-items:center;gap:.65rem}
+.enemy-head img{width:66px;height:66px;object-fit:contain;background:#e8eeeb;border-radius:6px}
+.enemy-card p,#rollTools p{font-size:.83rem;overflow-wrap:anywhere}.enemy-card .factors{display:grid;grid-template-columns:1fr 1fr;gap:2px}
+#rollDialog{max-width: min(640px,95vw);max-height:85vh;overflow:auto}
+#rollTools button{margin-left:.5rem}
+.phase-list{padding-left:1.45rem;margin:6px 0}
+.phase-list button{border:0;background:transparent;text-align:left;color:var(--blue);padding:3px;min-height:0;height:auto;font-size:12px}
+.phase-list button:hover{text-decoration:underline}
+#replayDialog{width:min(950px,96vw);height:min(840px,92vh);padding:18px;overflow:hidden}
+#replayDialog[open]{display:flex;flex-direction:column;gap:10px}
+#replayDialog .secttitle{margin:0}
+.replay-filter{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.replay-filter label{margin-right:auto}
+#replayTime,#replayBuild{width:auto;max-width:min(280px,58vw)}
+#replayStats{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));background:#eff6f5;border-radius:8px;padding:10px;gap:6px}
+#replayStats span{color:var(--muted);font-size:12px}
+#replayStats b{display:block;color:var(--ink);font-size:clamp(12px,1.6vw,14px);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#shareTrack{display:flex;margin-top:4px;border-radius:4px;overflow:hidden}
+#shareTrack button{border:0;padding:0;height:16px;min-width:0;min-height:0;border-radius:0;box-shadow:inset -1px 0 white}
+#shareTrack button:is(:hover,:focus-visible,[aria-pressed=true]){filter:brightness(.72);box-shadow:inset 0 0 0 2px var(--ink);outline:0}
+#shareLabel{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#replayBody details.selected summary{box-shadow:inset 3px 0 var(--blue);background:#deefed}
+#replayBody{overflow:auto;min-height:0;flex:1;font-variant-numeric:tabular-nums}
+#replayBody details{padding:0;border:0;border-bottom:1px solid var(--line);margin:0}
+#replayBody summary{display:grid;grid-template-columns:3em 1fr auto;align-items:center;padding:9px 8px;gap:8px;margin:0}
+#replayBody summary:hover,#replayBody details[open] summary{background:#eef6f5}
+#replayBody details[open] summary span:first-child{color:var(--blue)}
+#replayBody summary span:first-child{color:var(--muted);font-weight:400}
+#replayBody summary small{display:block;color:var(--muted);font-weight:400;font-size:12px;overflow-wrap:anywhere}
+#replayBody summary strong{color:#995420}
+#replayBody .foe summary{color:#90491c;background:#fdf6eb}
+#replayBody .ruling summary{color:#61448c;background:#f5f2fa}
+#replayBody .r-amount{text-align:right;color:var(--ink)}
+.r-tally{padding:5px 10px;background:#f3f6f7;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.r-event{padding:6px 8px 6px 2em;display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:12px;overflow-wrap:anywhere}
+.r-event:nth-child(even){background:#f8faf9}
+.r-event button{min-width:5em;flex-shrink:0;max-width:45%;font-size:12px;min-height:0;height:auto;padding:4px 8px}
+.r-event.focus{background:#ffedcb;box-shadow:inset 3px 0 #ab632a}
+@media(max-width:765px){#replayStats{grid-template-columns:repeat(4,1fr)}}
+@media(max-height:610px){
+  #replayDialog{padding:10px 14px;gap:6px}
+  #replayStats{padding:6px}
+  #replayDialog .secttitle button,.replay-filter button,.replay-filter select{height:30px;padding:3px 8px;font-size:13px}
+}
+@media(max-width:580px){
+  #replayDialog{padding:10px}
+  #replayBody summary{grid-template-columns:2.5em 1fr}
+  #replayBody .r-amount{grid-column:2;text-align:left}
+  .r-event{padding-left:6px}
 }

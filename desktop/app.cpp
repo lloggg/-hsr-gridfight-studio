@@ -11,7 +11,7 @@ using Microsoft::WRL::Callback;
 using Microsoft::WRL::ComPtr;
 
 namespace {
-constexpr wchar_t title[] = L"入画奇航 · 配队计算器 v0.2.0";
+constexpr wchar_t title[] = L"入画奇航 · 配队计算器 v0.3.0";
 constexpr wchar_t home[] = L"https://app.gridfight.example/index.html";
 HWND window;
 ComPtr<ICoreWebView2Controller> controller;

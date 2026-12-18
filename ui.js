@@ -25,7 +25,8 @@ const portrait = (r) =>
   IMG[r.aid]
     ? '<img class="portrait" alt="" src="' + IMG[r.aid] + '">'
     : '<span class="fallback">' + esc(r.name.slice(0, 1)) + "</span>";
-const colors = ["#087982", "#c27a23", "#7956ad", "#bf4c63", "#4577c7", "#6c792d", "#855333", "#577688"];
+const colors = ["#a8265d","#007c80","#a2690d","#6942b1","#3266c4","#657916","#ba4530","#745e49"];
+const plotColors = ["#ff87b1","#61e7e0","#ffd47d","#bfabff","#7dbbff","#bcf092","#ffa083","#f1e9d5"];
 const mNames = { ...S.metrics, shared: "共舞转入强度", sharedSpeed:"共舞转入速度", damage: "个人累计伤害" };
 const names = {
   Thunder: "雷",
@@ -46,7 +47,7 @@ function pretty(v, metric) {
   if (!Number.isFinite(v)) return "—";
   return S.pct.has(metric) ? number(v * 100, 3) + "%" : number(v, 3);
 }
-function emptyState(){return {version:1,team:[],builds:[{name:"方案 A",cfg:{}}],options:{...S.optionDefaults,dancers:[],ultPolicy:"quick"}};}
+function emptyState(){return {version:1,team:[],builds:[{name:"方案 A",cfg:{}}],options:{...S.optionDefaults,enemyMode:"encounter",dancers:[],ultPolicy:"quick"}};}
 let state = emptyState(),
   active = 0,
   baseline = 0,
@@ -64,11 +65,12 @@ function checkFile(x) {
     x.team.length > 20 ||
     !Array.isArray(x.builds) ||
     x.builds.length < 1 ||
-    x.builds.length > 8
+    x.builds.length > 40 || x.builds.filter(b=>!b.rollParent).length>8
   )
-    throw Error("文件需要包含 1 至 8 个同阵容方案。");
+    throw Error("同阵容最多 8 个基础方案，每个可展开 5 个随机结果。");
   x.options = { ...S.optionDefaults, ...x.options };
   S.stageBasis(DB,x.options);
+  if(x.options.enemyMode==="encounter")Encounters.rows(DB,x.options);
   delete x.options.backCone;
   x.options.ultPolicy ??= "quick";
   x.options.gems ??= Math.max(0, ...x.builds.map(b => S.wornGems(x.team, b.cfg || {})));
@@ -113,17 +115,32 @@ function openBook(ref){
 $("openHandbook").onclick=()=>openBook();
 $("closeHandbook").onclick=()=>$("handbookDialog").close();
 window.addEventListener("message",e=>{if(e.source===$("handbookFrame").contentWindow && e.data==="close-handbook" && $("handbookDialog").open)$("handbookDialog").close();});
+$("releaseNotes").addEventListener("click", e => {
+  const jump = e.target.closest("[data-jump]");
+  if (!jump) return;
+  if (jump.dataset.jump === "simulation") {
+    showTab("simulation");
+    document.querySelector('nav [data-tab="simulation"]').focus({preventScroll:true});
+    window.scrollTo(0,0);
+  } else {
+    const dest = $(jump.dataset.jump);
+    dest.focus({preventScroll:true});
+    dest.scrollIntoView({block:"start"});
+  }
+});
 function showTab(tab) {
-  for (const s of ["simulation", "library", "events","calibration"]) $(s).hidden = s !== tab;
+  for (const s of ["simulation", "library", "events","calibration","releaseNotes"]) $(s).hidden = s !== tab;
   document.querySelectorAll("nav [data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   if (tab === "library") library();
   if (tab === "events") eventFilters();
   if (tab === "simulation") draw();
 }
 document.querySelector("nav").onclick = (e) => {
-  if (e.target.dataset.tab) showTab(e.target.dataset.tab);
+  const tab=e.target.closest("[data-tab]")?.dataset.tab;
+  if(tab)showTab(tab);
 };
 const replayCache=new Map();
+function visibleHorizon(){return Math.max(state.options.av,...results.map(r=>r.line?.at(-1)?.t||0));}
 function replay(b) {
   const key=JSON.stringify([state.team,b.cfg,state.options]);
   if (replayCache.has(key)) return replayCache.get(key);
@@ -133,30 +150,35 @@ function replay(b) {
   return result;
 }
 function render() {
+  openingChoice=null;hitCursor=Infinity;
   message();
+  try{syncBranches();}catch(e){message(e.message,true);}
   if (!state.team.some((u) => u.id === selected)) selected = state.team[0]?.id || 0;
   active = Math.max(0, Math.min(active, state.builds.length - 1));
-  cursor = Math.min(finite(cursor), state.options.av);
   results = state.builds.map((b) => {
     if (!state.team.length) return { error: "请先添加角色。" };
     try {
+      if(b.rollCount>5&&!b.rollConfirmed)return {error:"请在角色配置上方选择本次随机结果。"};
       return replay(b);
     } catch (e) {
       return { error: e.message };
     }
   });
   $("av").value = state.options.av;
-  $("cursor").max = state.options.av;
+  cursor=Math.min(finite(cursor),visibleHorizon());
+  $("cursor").max = visibleHorizon();
   $("cursor").value = cursor;
   baseline = Math.min(baseline, state.builds.length - 1);
   const plans = state.builds.map((b, i) => [i, b.name]);
   $("baseline").innerHTML = opts(plans, baseline);
   $("statbuild").innerHTML = opts(plans, active);
   $("scale").options[1].textContent = "相对" + state.builds[baseline].name;
+  $("firstStep").hidden=!!state.team.length;
+  $("simulation").classList.toggle("new-team",!state.team.length);
   $("chips").innerHTML = state.builds
     .map(
       (b, i) =>
-        '<span class="chip"><i class="dot" style="background:' + colors[i] + '"></i>' + esc(b.name) + "</span>",
+        '<button class="chip" data-series="'+i+'" aria-pressed="'+(i===active)+'" title="切换方案 · '+esc(b.name)+'" style="--series:'+plotColors[i%plotColors.length]+'"><i aria-hidden="true"></i>'+esc(b.name)+'</button>',
     )
     .join("");
   $("buildbar").innerHTML = state.builds
@@ -172,11 +194,13 @@ function render() {
     )
     .join("");
   $("removebuild").disabled = state.builds.length < 2;
-  $("clone").disabled = state.builds.length >= 8;
+  $("clone").disabled = state.builds.filter(b=>!b.rollParent).length >= 8;
   const worn = S.wornGems(state.team, state.builds[active].cfg);
   const owned = state.options.gems ?? worn;
-  $("population").innerHTML = "<h3>上阵人口 " + S.occupied(DB,state.team,state.builds[active].cfg) + " / " + S.population(DB,state.options,worn,state.builds[active].cfg) +
-    "</h3><div class='fields'>" + sel("teamLevel","团队等级",Object.keys(DB.scenario.levels).map(v=>[v,v+" 级"]),state.options.teamLevel) +
+  const occupied=S.occupied(DB,state.team,state.builds[active].cfg),cap=S.population(DB,state.options,worn,state.builds[active].cfg);
+  $("population").innerHTML = "<h3>上阵人口 " + occupied + " / " + cap +
+    '<span class="capacity" aria-hidden="true">'+Array.from({length:cap},(_,i)=>i<occupied?'<i class="filled"></i>':'<i></i>').join('')+
+    "</span></h3><div class='fields'>" + sel("teamLevel","团队等级",Object.keys(DB.scenario.levels).map(v=>[v,v+" 级"]),state.options.teamLevel) +
     input("gems","财富宝钻 · 共持有",owned,0,Number.MAX_SAFE_INTEGER,1) + "</div><p class='footnote'>本方案穿戴 " + worn + " 枚，背包 " + (owned-worn) + " 枚。</p>";
   $("roster").innerHTML = ["Front", "Back"]
     .map((side) => {
@@ -200,9 +224,9 @@ function render() {
               portrait(r) +
               "<b>" +
               esc(r.name) +
-              '</b><span class="rmeta">' +
-              c.star +
-              " 星 · E" +
+              '</b><span class="rmeta"><span aria-label="'+c.star+' 星" title="'+c.star+' 星">' +
+              '★'.repeat(Math.min(5,Math.max(0,c.star))) +
+              "</span> E" +
               c.eid +
               "</span></button>"
             );
@@ -215,7 +239,7 @@ function render() {
   const z = results[active];
   const records=z.logs?.filter(e=>e.label.startsWith("终结技 ·") && state.team.some(u=>u.side==="Front" && u.id===e.id)) || [];
   $("ultplan").innerHTML='<summary>前台终结技时机 · '+records.length+' 次</summary>'+
-    (z.search?'<p>与就绪即放相比，全队终点总伤害'+(z.search.immediate>0?'提升 '+number((z.total/z.search.immediate-1)*100,3)+'%':'由 '+compact(z.search.immediate)+' 变为 '+compact(z.total))+
+    (z.search?'<p>与就绪即放相比，'+damageComparison({total:z.search.immediate,clearAV:z.search.immediateClear},z)+
     '。已搜索 '+z.search.trials+' 条时序，'+(z.search.complete?'已穷尽模型内事件时点。':'显示预算内最高值。')+'</p>':'')+
     (records.map(e=>number(e.av,3)+' AV · '+esc(e.actor)).join('　/　') || '观察窗口内没有前台主动终结技。');
   $("traits").innerHTML =
@@ -236,6 +260,7 @@ function render() {
       true,
     );
   conditions();
+  encounterForm();renderRoll();bossCheck();
   investmentForm();
   editor();
   actorControls();
@@ -263,6 +288,8 @@ function conditions() {
   $("conditions").innerHTML =
     sel("ultPolicy","前台终结技 · 终点队伤",[["quick","搜索 16 条时序"],["deep","搜索 128 条时序"],["immediate","就绪即放"]],o.ultPolicy || "quick","full") +
     input("enemySpeed", "敌方速度", o.enemySpeed, 1, 2000) +
+    sel("techniques","进场秘技",[["on","启用 · 按前台站位"],["off","关闭 · 对照或未解锁"]],o.techniques)+
+    sel("mazeLeader","入战队长标记",[[0,"默认取最左前台"],...state.team.filter(v=>v.side==="Front").map(v=>[v.id,nameOf(v.id)])],o.mazeLeader||0)+
     (state.team.some(v=>role(v.id)?.path==="Elation" || state.builds.some(b=>b.cfg[v.id]?.gear.includes(355200702)))?input("ahaSpeed","阿哈局内实测速度（留空仅计算指定触发）",o.ahaSpeed??"",0.01,5000,0.01):"") +
     input("level", "敌方等级", o.level, 1, 200) +
     input("res", "基础抗性（%）", o.res * 100, -100, 100) +
@@ -324,6 +351,10 @@ function conditions() {
       )
       .join("") +
     "</div></div>";
+  if(o.enemyMode==="encounter"){
+    for(const k of ["enemySpeed","level","res","tough","enemyhp","dummyAttack","reduce","enemyType","effectRes","chapterNode"])$(k)?.closest("label")?.remove();
+    $("conditions").querySelector("[data-weak]")?.closest(".full")?.remove();
+  }
 }
 $("conditions").onchange = (e) => {
   const t = e.target,
@@ -337,6 +368,7 @@ $("conditions").onchange = (e) => {
   if (t.dataset.weak)
     o.weak = [...$("conditions").querySelectorAll("[data-weak]:checked")].map((x) => x.dataset.weak).join(",");
   else if(k==="merchantHP" || k==="ahaSpeed")o[k]=t.value?+t.value:null;
+  else if(k==="mazeLeader")o[k]=Number(t.value);
   else if (k === "division" || k === "chapterNode") {
     o[k]=k==="division"?Number(t.value):t.value;
     o.baseAttack=null;
@@ -508,20 +540,23 @@ function editor() {
 }
 let gearToastTimer;
 function starBackText(r,c){return r.stars[c.star].backText;}
-function gearImpact(before, after, roleName, oldId, newId, relic) {
-  const a=before?.total, b=after?.total, box=$("gearImpact");
-  const item=id=>(relic?DB.sets:DB.gear)[id]?.name || "空槽";
-  let text="无法计算该方案";
-  if (Number.isFinite(a) && Number.isFinite(b)) {
-    const delta=b-a;
-    let change="持平（0%）";
-    if (a===0 && b>0) change="从 0 增至 " + compact(b) + "（原伤害为零）";
-    else if (delta) {
-      const pct=Math.abs(delta/a)*100;
-      change=(delta>0?"提升 ":"降低 ")+(pct < .001 ? "不足 0.001" : number(pct,3))+"%";
-    }
-    text="全队总伤害" + change;
+function damageComparison(before, after) {
+  const a=before?.total,b=after?.total;
+  if(!Number.isFinite(a)||!Number.isFinite(b))return "无法计算该方案";
+  let change="持平（0%）";
+  if(Math.abs(b-a)>32*Number.EPSILON*Math.max(a,b,1)){
+    const pct=Math.abs(b/a-1)*100;
+    change=a===0?"从 0 增至 "+compact(b):(b>a?"提升 ":"降低 ")+(pct<.001?"不足 0.001":number(pct,3))+"%";
   }
+  const finish=r=>r.clearAV??(r.victory?r.line.at(-1).t:Infinity);
+  const time=t=>Number.isFinite(t)?number(t,4)+" AV":"未清场";
+  const oldAV=finish(before),newAV=finish(after);
+  return "全队总伤害"+change+(oldAV<Infinity||newAV<Infinity?" · 清场 "+time(oldAV)+" → "+time(newAV):"");
+}
+function gearImpact(before, after, roleName, oldId, newId, relic) {
+  const box=$("gearImpact");
+  const item=id=>(relic?DB.sets:DB.gear)[id]?.name || "空槽";
+  const text=damageComparison(before,after);
   const partial=[oldId,newId].filter(Boolean).some(id=>{
     if(relic)return !S.implementedSets.has(id) && DB.sets[id].rules.some(r=>r.ability);
     const g=DB.gear[id];
@@ -551,7 +586,7 @@ $("editor").onchange = (e) => {
     c.panel??={};
     if(t.value==="")delete c.panel[key];else c.panel[key]=Number(t.value)/(S.pct.has(key)?100:1);
     panelOpen=true;
-  }else if (k === "bname") b.name = t.value.trim() || "方案 " + (active + 1);
+  }else if (k === "bname") (state.builds.find(x=>x.rollId===b.rollParent)||b).rollName = t.value.trim() || "方案 " + (active + 1);
   else if (k === "speedfix") {
     if (t.value && !t.checkValidity()) {
       t.reportValidity();
@@ -597,9 +632,7 @@ $("editor").onchange = (e) => {
   if(k==="cone" || k==="coneRank"){
     const label=DB.cones[c.cone??r.trial.coneId]?.name||"空光锥",a=previousResult.total,now=results[active].total;
     if(Number.isFinite(now) && Number.isFinite(a)){
-      const change=now-a;
-      const diff=a>0?(change===0?"持平":(change>0?"提升 ":"降低 ")+number(Math.abs(change/a)*100,3)+"%"):compact(a)+" → "+compact(now);
-      const box=$("gearImpact");box.textContent=r.name+" · "+label+" · "+state.options.av+" AV 全队总伤害"+diff;
+      const box=$("gearImpact");box.textContent=r.name+" · "+label+" · "+state.options.av+" AV "+damageComparison(previousResult,results[active]);
       box.hidden=false;clearTimeout(gearToastTimer);gearToastTimer=setTimeout(()=>box.hidden=true,6500);
     }
   }
@@ -632,15 +665,29 @@ $("editor").onclick = (e) => {
   if(e.target.id==="resetPanel"){delete state.builds[active].cfg[selected].panel;panelOpen=true;globalChange();return;}
   if (e.target.id === "unassign") {
     state.team = state.team.filter((x) => x.id !== selected);
+    if(state.options.mazeLeader===selected)state.options.mazeLeader=0;
     for (const b of state.builds) {
       delete b.cfg[selected];
       for(const v of Object.values(b.cfg)){if(v.target===selected)v.target=0;if(v.supportTarget===selected)v.supportTarget=0;}
       const p=b.cfg.investments;
-      if(p){for(const l of p.lights)if(l.owner===selected)l.owner=0;if(p.leader===selected)p.leader=0;if(p.rewardOwner===selected)p.rewardOwner=0;if(p.visits)delete p.visits[selected];}
+      if(p){
+        for(const l of p.lights){if(l.owner===selected)l.owner=0;if(l.master===selected)delete l.master;}
+        for(const k of ['leader','rewardOwner','badgeOwner'])if(p[k]===selected)p[k]=0;
+        for(const k of ['visits','diamonds'])if(p[k])delete p[k][selected];
+        if(p.blueStars)p.blueStars=p.blueStars.filter(id=>id!==selected);
+        for(const item of p.ahaLoans||[])if(item.owner===selected)item.owner=0;
+      }
     }
     state.options.dancers = state.options.dancers.map((v) => (v === selected ? 0 : v));
     globalChange();
   }
+};
+$("chips").onclick = (e) => {
+  const b=e.target.closest("[data-series]");
+  if(!b || +b.dataset.series===active)return;
+  active=+b.dataset.series;
+  render();
+  $("chips").children[active]?.focus({preventScroll:true});
 };
 $("buildbar").onclick = (e) => {
   const b = e.target.closest("[data-build]");
@@ -650,16 +697,18 @@ $("buildbar").onclick = (e) => {
   }
 };
 $("clone").onclick = () => {
-  if (state.builds.length >= 8) return;
+  if (state.builds.filter(b=>!b.rollParent).length >= 8) return;
   const b = clone(state.builds[active]);
-  b.name = b.name + " 副本";
+  b.name=(b.rollName||b.name)+" 副本";for(const k of Object.keys(b))if(k.startsWith("roll"))delete b[k];
   state.builds.push(b);
   active = state.builds.length - 1;
   globalChange();
 };
 $("removebuild").onclick = () => {
   if (state.builds.length < 2) return;
-  state.builds.splice(active, 1);
+  const b=state.builds[active],id=b.rollParent||b.rollId;
+  if(state.builds.every(x=>x.rollId===id||x.rollParent===id))return;
+  state.builds=state.builds.filter(x=>x!==b && x.rollParent!==id && x.rollId!==id);
   active = Math.max(0, active - 1);
   globalChange();
 };
@@ -680,6 +729,7 @@ function moveRole(id,side,swapId) {
     state.team.splice(index+1,0,u);
   }
   const front=new Set(state.team.filter(v=>v.side==="Front").map(v=>v.id));
+  if(!front.has(state.options.mazeLeader))state.options.mazeLeader=0;
   for(const b of state.builds)for(const v of state.team){
     const c=b.cfg[v.id];if(c.target && !front.has(c.target))c.target=0;
     if(c.supportTarget && !front.has(c.supportTarget))c.supportTarget=0;
@@ -754,6 +804,8 @@ function choices() {
       )
       .join("") || '<span class="empty">无匹配角色</span>';
 }
+$("startTeam").onclick=()=>$("add").click();
+$("startLoad").onclick=()=>$("load").click();
 $("add").onclick = () => {
   $("search").value = "";
   choices();
@@ -789,15 +841,18 @@ function combatTeam(){
 }
 function actorControls() {
   const choices = [["team", "全队"], ["trait", "羁绊本体"], ["strategy","投资策略本体"], ...combatTeam().map((u) => [u.id, nameOf(u.id)+(u.summoned?" · 召入":"")])];
+  const enemies=new Map();
+  for(const r of results)for(const e of r.line?.at(-1)?.enemies||[])enemies.set('foe/'+e.slot+'/'+e.id,'敌方 · '+e.name);
+  choices.push(...enemies);
   if (!choices.some(([k]) => String(k) === String(subject))) subject = "team";
   $("actor").innerHTML = opts(choices, subject);
   const mets =
     subject === "team"
-      ? [["total", "累计伤害"]]
+      ? [["total", "累计伤害"],...(state.options.enemyMode==="encounter"?[["mainDamage","仅对 1 号敌人的有效伤害"],["otherDamage","仅对其余敌人的有效伤害"],["hpLoss","累计扣血"],["absorbed","共有护盾吸收"],["excess","溢出与免死挡下"],["formulaDamage","已结算公式伤害（含溢出）"]]:[])]
       : subject === "trait"
         ? [["trait", "羁绊自身累计伤害"]]
         : subject==="strategy" ? [["strategy","策略自身累计伤害"]]
-        : Object.entries(mNames).sort(([a], [b]) => Number(b === "damage") - Number(a === "damage"));
+        : String(subject).startsWith("foe/")?[["remainingHP","剩余总生命（含后续血条）"],["currentHP","本阶段生命"],["damageTaken","累计有效承伤"],["phase","当前阶段"],["foeTough","当前白韧"],["foeTurns","自然回合次数"],["turns","回合内行动次数"],["maxHP","本管生命上限"],["atk","敌方攻击"],["def","敌方防御"],["liveSpeed","敌方当前速度"],["dist","行动距离"],["foeWait","距自然行动的有效 AV"],["stancesLeft","剩余韧性条"],["damageFactor","关卡及状态减伤后保留比例"]]:Object.entries(mNames).sort(([a], [b]) => Number(b === "damage") - Number(a === "damage"));
   if (!mets.some(([k]) => k === metric)) metric = mets[0][0];
   $("metric").innerHTML = opts(mets, metric);
   $("scale").value = axis;
@@ -805,14 +860,24 @@ function actorControls() {
 function value(r, t, who = subject, m = metric) {
   if (!r?.line) return NaN;
   const z = S.at(r.line, t);
-  if (who === "team") return z.total;
+  const delta=r.skips?.some(s=>t>=s.start && t<s.end)||t>r.line.at(-1).t?0:Math.max(0,t-z.t);
+  if(String(who).startsWith("foe/")){
+    const [,slot,id]=who.split('/'),e=z.enemies?.find(v=>v.slot===+slot&&v.id===+id);
+    if(e && (m==='dist'||m==='foeWait')){
+      const speed=e.hp>0&&!e.locked?e.liveSpeed:0;
+      const distance=Math.max(0,e.dist-speed*delta);
+      return m==='dist'?distance:speed?distance/speed:NaN;
+    }
+    return e?e[({currentHP:'hp',foeTough:'shield'})[m]||m]:NaN;
+  }
+  if (who === "team") return z[m];
   if (who === "trait") return z.trait;
   if (who === "strategy") return z.strategy;
   const u = z.units[who];
   if (!u) return NaN;
-  if (m === "energy" && u.chargeRate) return Math.min(u.energyCap, u.energy + u.chargeRate * (t - z.t));
-  if(m==="distance")return u.actionSpeed?Math.max(0,u.distance-u.actionSpeed*(t-z.t)):NaN;
-  if(m==="waitAV")return u.actionSpeed?Math.max(0,u.waitAV-(t-z.t)):NaN;
+  if (m === "energy" && u.chargeRate) return Math.min(u.energyCap, u.energy + u.chargeRate * delta);
+  if(m==="distance")return u.actionSpeed?Math.max(0,u.distance-u.actionSpeed*delta):NaN;
+  if(m==="waitAV")return u.actionSpeed?Math.max(0,u.waitAV-delta):NaN;
   return u[m];
 }
 function ratio(v, base) {
@@ -826,7 +891,59 @@ function shape(parent, tag, attrs, str) {
   parent.append(n);
   return n;
 }
+let openingChoice=null,hitCursor=Infinity,hitSeries=null;
+const openingCache=new WeakMap();
+function openingPoints(r){
+  if(!r.logs)return [];
+  if(openingCache.has(r))return openingCache.get(r);
+  const series=[{total:0,mainDamage:0,otherDamage:0,hpLoss:0,absorbed:0,excess:0,formulaDamage:0}];
+  for(const [index,x] of r.logs.entries()){
+    if(x.av>0)break;
+    if(!x.amount || x.kind==='incoming')continue;
+    const prev=series.at(-1);
+    series.push({index,total:prev.total+(x.effective??x.amount),formulaDamage:prev.formulaDamage+x.amount,
+      mainDamage:prev.mainDamage+(x.slot===1?x.effective??x.amount:0),otherDamage:prev.otherDamage+(x.slot!==1?x.effective??x.amount:0),
+      hpLoss:prev.hpLoss+(x.hpLoss||0),absorbed:prev.absorbed+(x.absorbed||0),excess:prev.excess+(x.excess||0)});
+  }
+  openingCache.set(r,series);
+  return series;
+}
+function plotInfo(){
+  const valid=results.filter(r=>r.line?.length),r=results[active],end=r?.line?.at(-1);
+  const encounter=state.options.enemyMode==='encounter';
+  const canExpand=encounter && subject==='team' && valid.some(r=>openingPoints(r).length>1);
+  const instant=valid.length>0 && valid.every(r=>r.line.at(-1).t===0);
+  hitSeries=canExpand && (openingChoice??instant)?results.map(openingPoints):null;
+  $("curveInfo").hidden=!encounter || !valid.length;
+  $("avQuery").hidden=!!hitSeries;$("hitQuery").hidden=!hitSeries;
+  $("toggleOpening").hidden=!canExpand;
+  $("toggleOpening").textContent=hitSeries?'返回 AV 曲线':'展开 0 AV';
+  const fullClock=Math.max(0,...valid.filter(v=>!v.victory).map(v=>v.fieldClock||0));
+  $("showFullBattle").hidden=fullClock<=state.options.av || fullClock>2000;
+  $("showFullBattle").dataset.clock=fullClock;
+  $("showFullBattle").textContent='看完整关卡 · '+number(fullClock)+' AV';
+  const g=r?.difficultyReport?.stageGroup;
+  const foe=end?.enemies?.[0];
+  const group=g?'推定组 #'+g+' · 生命 ×'+number(DB.encounters.groups[g][2],6):'未套用关卡组';
+  const locked=foe && Encounters.rows(DB,state.options).slots[0]?.firstHP!=null;
+  $("curveScope").textContent=hitSeries?'0 AV 内逐笔累计 · 横轴为各方案的出伤序号':
+    foe?'首个敌人 · 难度 '+foe.difficulty+' · '+(locked?'首管生命手填':group):'行动值 AV';
+  const lastSkip=r?.skips?.at(-1);
+  let hint='';
+  if(hitSeries)hint=(instant?'本次模拟在行动条首次推进前结束。':'')+'开场共 '+(hitSeries[active].length-1)+' 笔伤害。不同方案的同一序号可能来自不同动作。';
+  else if(end && r.victory)hint='估计 '+number(end.t,4)+' AV 清场'+(lastSkip?'，实际走条 '+number(end.effectiveAV,3)+' AV，罚时 '+number(end.t-end.effectiveAV,3)+' AV':'')+'。曲线到此结束。';
+  else if(end && lastSkip && lastSkip.end>=end.t-1e-8)hint=lastSkip.actor+' 触发致命罚时。橙色区间不走条，当前窗口实际推进 '+number(end.effectiveAV,3)+' AV。';
+  else if(end)hint='当前方案已模拟至 '+number(end.t,3)+' AV，仍有敌人存活。';
+  $("curveHint").textContent=hint;
+  if(hitSeries){
+    const max=Math.max(...hitSeries.map(a=>a.length-1));
+    hitCursor=Math.min(hitCursor,max);$("hitNumber").max=max;
+    return max;
+  }
+  return visibleHorizon();
+}
 function sample(t) {
+  if(hitSeries)return hitSeries.map(a=>a[Math.min(hitCursor,a.length-1)]?.[metric]??NaN);
   return results.map((r) => value(r, t));
 }
 function compact(v) {
@@ -834,43 +951,74 @@ function compact(v) {
   return a >= 1e8 ? number(v / 1e8, 2) + "亿" : a >= 1e4 ? number(v / 1e4, 2) + "万" : number(v, 2);
 }
 function readout() {
+  const encounter=state.options.enemyMode==='encounter';
+  const current=results[active],history=current?.enemyHistory;
+  const inspect=$("inspectEnemy"),[,slot,id]=String(subject).split('/');
+  inspect.hidden=true;
+  if(encounter && !hitSeries && history?.length){
+    const index=history.findLastIndex(f=>f.av<=cursor+1e-9);
+    const frame=history[index],unit=frame?.units.find(x=>x.slot===+slot&&x.id===+id)??(!id?frame?.units[0]:null);
+    if(unit){
+      inspect.hidden=false;
+      inspect.title=unit.name+' · 最近结算节点 '+number(frame.av,5)+' AV';
+      const key=id?({
+        remainingHP:'all',currentHP:'current',maxHP:'hp',liveSpeed:'speed',foeTough:'tough',stancesLeft:'tough',
+        foeWait:'dist',damageFactor:'damageFactor',phase:'all',foeTurns:'turns',turns:'turns',
+        atk:'atk',def:'def',damageTaken:'damageTaken',dist:'dist'
+      })[metric]:'current';
+      inspect.onclick=()=>showMath(current,index,unit.slot,key);
+    }
+  }
+  const secondary=i=>{
+    if(!encounter || subject!=='team' || !['total','formulaDamage'].includes(metric) || !results[i].line)return '';
+    const z=hitSeries?hitSeries[i][Math.min(hitCursor,hitSeries[i].length-1)]:S.at(results[i].line,cursor);
+    return '<br><small class="subtle">'+(metric==='total'?'含溢出 '+compact(z.formulaDamage):'有效 '+compact(z.total))+
+      (Number.isFinite(z.mainDamage)?'<br>1 号 '+compact(z.mainDamage)+' · 其余 '+compact(z.otherDamage):'')+'</small>';
+  };
+  $("openReplay").disabled=!results.some(r=>r.logs?.length);
   const vs = sample(cursor),
     base = vs[baseline];
   $("cursor").value = Number(cursor.toFixed(5));
+  if(hitSeries)$("hitNumber").value=hitCursor;
   $("readouts").innerHTML =
     "<thead><tr><th>方案</th><th>" +
     esc($("metric").selectedOptions[0]?.textContent) +
-    "</th><th>相对基准</th><th>差值</th></tr></thead><tbody>" +
+    "</th><th>相对基准</th><th>差值</th>"+(encounter?"<th>清场 AV</th>":"")+"</tr></thead><tbody>" +
     vs
       .map(
         (v, i) =>
           '<tr><td><i class="dot" style="background:' +
-          colors[i] +
+          colors[i%colors.length] +
           '"></i>' +
           esc(state.builds[i].name) +
           (i === baseline ? ' <small class="subtle">基准</small>' : "") +
           "</td><td>" +
-          pretty(v, metric) +
+          pretty(v, metric) + secondary(i) +
           "</td><td>" +
           (Number.isFinite(ratio(v, base)) ? number(ratio(v, base) * 100, 3) + "%" : "—") +
           "</td><td>" +
-          pretty(v - base, metric) +
-          "</td></tr>",
+          pretty(Math.abs(v-base)<=32*Number.EPSILON*Math.max(1,Math.abs(v),Math.abs(base))?0:v-base, metric) +
+          "</td>"+(encounter?"<td>"+(results[i].victory?number(results[i].line.at(-1).t,4):results[i].error?"—":"未清场")+"</td>":"")+"</tr>",
       )
       .join("") +
     "</tbody>";
   $("resultnote").innerHTML =
-    '单目标参考场，仅合计已实现的机制。暴击取期望，同一行动值包含全部已结算事件。 <button id="scopejump" style="border:0;color:var(--blue);padding:0">查看本队缺项</button>';
+    (encounter?'队伤 = 实际扣血 + 共有护盾吸收。公式伤害含溢出和免死挡下的部分，仅统计至战斗结束。橙色区间为致命罚时。':'单目标木桩对照。')+'暴击取期望。 <button id="scopejump" style="border:0;color:var(--blue);padding:0">查看本队缺项</button>';
+  const phases=results[active]?.phaseEvents||[];
+  if(phases.length)$("resultnote").insertAdjacentHTML("beforeend",'<ol class="phase-list">'+phases.map(x=>'<li><button data-phase-log="'+x.logIndex+'">'+esc(phaseCaption(x))+' ›</button></li>').join('')+'</ol>');
   const gaps=state.team.filter(u=>mechanismAudit.roles[u.id]?.[u.side]?.zero);
   if(gaps.length)$("resultnote").append(document.createTextNode("　参考回归中未观测到个人出伤："+gaps.map(u=>nameOf(u.id)).join("、")+"。可在角色覆盖提示查看。"));
   if ($("teamstats").open) teamTable();
   if($("actionsView").open) actionTimeline();
 }
+function phaseCaption(x){
+  return number(x.av,4)+' AV　'+x.target+' 第 '+x.phase+' 管耗尽 · '+x.actor+' '+(x.action?x.action+' / ':'')+x.label;
+}
 function actionTimeline(){
   const id=Number(subject)||selected;
   $("actionRows").innerHTML=results.map((r,i)=>{
     const rows=(r.logs||[]).filter(x=>x.id===id && x.label.startsWith("自然 · "));
-    return '<div class="action-lane"><b style="color:'+colors[i]+'">'+esc(state.builds[i].name)+'</b><span>'+
+    return '<div class="action-lane"><b style="color:'+colors[i%colors.length]+'">'+esc(state.builds[i].name)+'</b><span>'+
       (rows.map(x=>'<button data-time="'+x.av+'" title="'+esc(x.label)+'">'+number(x.av,3)+'</button>').join(" ")||"窗口内无自然行动")+"</span></div>";
   }).join("");
   $("actionOwner").textContent=nameOf(id)+" · 自然行动时刻（AV）";
@@ -918,6 +1066,7 @@ $("exportcurves").onclick = () => {
         "角色",
         "站位",
         ...keys.map((k) => mNames[k]),
+        "累计公式伤害","累计扣血","累计吸盾","累计溢出与免死","实际推进 AV",
       ],
     ];
   for (const [i, z] of results.entries())
@@ -934,6 +1083,7 @@ $("exportcurves").onclick = () => {
             nameOf(u.id),
             sideName(u.side),
             ...keys.map((k) => step.units[u.id][k]),
+            step.formulaDamage??step.total,step.hpLoss??"",step.absorbed??"",step.excess??"",step.effectiveAV,
           ]);
   download(
     "全员行动值曲线.csv",
@@ -942,8 +1092,14 @@ $("exportcurves").onclick = () => {
   );
 };
 function draw() {
+  const tip=$("plotTip");tip.hidden=true;
   const p = $("plot"),
     wrap = $("plotwrap");
+  if(!state.team.length){
+    p.replaceChildren();hitSeries=null;$("curveInfo").hidden=true;
+    $("readouts").replaceChildren();$("resultnote").replaceChildren();
+    return;
+  }
   if (!wrap.clientWidth) return;
   p.replaceChildren();
   const w = Math.max(260, wrap.clientWidth),
@@ -954,21 +1110,25 @@ function draw() {
     B = 32,
     W = w - L - R,
     H = h - T - B,
-    maxT = state.options.av;
+    maxT = plotInfo();
+  p.setAttribute("aria-label",hitSeries?"0 AV 按出伤序号累计":"不同方案的行动值曲线");
   p.setAttribute("viewBox", "0 0 " + w + " " + h);
-  let ts = [...new Set([0, maxT, ...results.flatMap((r) => r.line?.map((z) => z.t) || [])])].sort(
+  let ts = hitSeries?Array.from({length:maxT+1},(_,j)=>j):[...new Set([0, maxT, ...results.flatMap((r) => r.line?.map((z) => z.t) || [])])].sort(
     (a, b) => a - b,
   );
-  if(["waitAV","distance"].includes(metric)){
+  const continuous=["waitAV","distance","dist","foeWait"].includes(metric);
+  if(continuous){
     const knots=ts;
     ts=knots.flatMap((t,i)=>i && t>knots[i-1]?[
       ...(axis==="ratio"?Array.from({length:7},(_,j)=>knots[i-1]+(t-knots[i-1])*(j+1)/8):[]),
       t-Math.min(1e-8,(t-knots[i-1])/2),t]:[t]);
   }
-  const series = results.map((r) =>
+  const plotValue=(i,t)=>hitSeries?hitSeries[i][t]?.[metric]??NaN:
+    t>results[i].line?.at(-1).t?NaN:value(results[i],t);
+  const series = results.map((r,i) =>
     ts.map((t) => {
-      const v = value(r, t);
-      return axis === "ratio" ? ratio(v, value(results[baseline], t)) * 100 : v;
+      const v = plotValue(i,t);
+      return axis === "ratio" ? ratio(v, plotValue(baseline,t)) * 100 : v;
     }),
   );
   let sampledMin = Infinity,
@@ -998,12 +1158,23 @@ function draw() {
         x,
         y,
         "text-anchor": an,
-        fill: "#547078",
-        "font-size": 11,
+        fill: "#ddd9f2",
+        "font-size": 12,
         "font-family": "Bahnschrift, Microsoft YaHei UI, sans-serif",
       },
       s,
     );
+  if(!hitSeries)for(const gap of results[active]?.skips||[]){
+    const width=Math.max(1,X(gap.end)-X(gap.start));
+    const band=shape(p,"rect",{x:X(gap.start),y:T,width,height:H,fill:"#d8854b",opacity:.18});
+    shape(band,"title",{},gap.actor+" 致命罚时 "+number(gap.start)+"–"+number(gap.end)+" AV");
+    if(width>=48){
+      const span=gap.end-gap.start;
+      const label=(width>100 && gap.actor.length<=5?gap.actor+" ":"")+"罚时 "+number(span,1);
+      const text=shape(p,"text",{x:X(gap.start)+width/2,y:T+16,"text-anchor":"middle",fill:"#ffca93","font-size":11},label);
+      if(text.getComputedTextLength()>width-4)text.textContent="罚时";
+    }
+  }
   for (let j = 0; j < 5; j++) {
     let v = min + ((max - min) * j) / 4,
       y = Y(v);
@@ -1012,7 +1183,7 @@ function draw() {
       y1: y,
       x2: w - R,
       y2: y,
-      stroke: "#dbe5e3",
+      stroke: "#665c81",
       "stroke-dasharray": j ? "3 4" : "none",
     });
     txt(
@@ -1021,9 +1192,10 @@ function draw() {
       axis === "ratio" ? number(v, 1) + "%" : S.pct.has(metric) ? number(v * 100, 1) + "%" : compact(v),
     );
   }
-  for (let j = 0; j <= (maxT ? 5 : 0); j++) {
-    const t = (maxT * j) / 5;
-    txt(X(t), h - 9, number(t, 2), j === 5 ? "end" : "middle");
+  const ticks=hitSeries?Math.min(maxT,5):5;
+  for (let j = 0; j <= (maxT ? ticks : 0); j++) {
+    const t = hitSeries?Math.round(maxT*j/ticks):(maxT*j)/ticks;
+    txt(X(t), h - 9, number(t, 2), j === ticks ? "end" : "middle");
   }
   if (axis === "ratio" && min <= 100 && max >= 100)
     shape(p, "line", { x1: L, y1: Y(100), x2: w - R, y2: Y(100), stroke: "#8d9e9c", "stroke-dasharray": "6 3" });
@@ -1039,43 +1211,74 @@ function draw() {
       const x = X(ts[j]).toFixed(2),
         y = Y(v).toFixed(2);
       if (!on) {
-        path += "M" + x + " " + y;
+        const opening=j===0 && axis==="value" && ["total","mainDamage","otherDamage","damage","trait","strategy","damageTaken","hpLoss","absorbed","excess","formulaDamage"].includes(metric);
+        path += "M" + x + " " + (opening?Y(0).toFixed(2)+"V":"") + y;
+        if(!hitSeries && opening && v>0 || maxT===0)shape(p,"circle",{cx:x,cy:y,r:4,fill:plotColors[i%plotColors.length]});
         on = true;
-      } else if(["waitAV","distance"].includes(metric)){path+="L"+x+" "+y;
+      } else if(continuous){path+="L"+x+" "+y;
       } else if (metric === "energy" && axis === "value" && subject !== "team" && subject !== "trait") {
         const prev = S.at(results[i].line, ts[j - 1]),
           u = prev.units[subject];
         path +=
           "L" + x + " " + Y(Math.min(u.energyCap, last + u.chargeRate * (ts[j] - ts[j - 1]))).toFixed(2) + "V" + y;
       } else path += "H" + x + "V" + y;
+      if((j===series[i].length-1 || !Number.isFinite(series[i][j+1])) && (hitSeries || results[i].victory)){
+        const dot=shape(p,"circle",{cx:x,cy:y,r:3.5,fill:plotColors[i%plotColors.length],stroke:"white"});
+        shape(dot,"title",{},state.builds[i].name+" · "+(hitSeries?"第 "+ts[j]+" 笔":number(ts[j],5)+" AV 清场"));
+      }
       last = v;
     });
     shape(p, "path", {
       d: path,
       fill: "none",
-      stroke: colors[i],
-      "stroke-width": 2.5,
+      stroke: plotColors[i%plotColors.length],
+      "stroke-width": i===active?2.8:2.25,
       "stroke-linejoin": "round",
       "stroke-dasharray": i === 0 ? "none" : i % 3 === 1 ? "7 3" : i % 3 === 2 ? "2 3" : "10 2 2 2",
     });
   }
+  const phaseTimes=new Map();
+  for(const e of results[active]?.phaseEvents||[]){
+    const position=hitSeries?hitSeries[active].findIndex(p=>p.index===e.logIndex):e.av;
+    if(position<0)continue;
+    if(!phaseTimes.has(position))phaseTimes.set(position,[]);
+    phaseTimes.get(position).push(phaseCaption(e));
+  }
+  for(const [av,labels] of phaseTimes){
+    const x=X(av),mark=shape(p,"polygon",{points:`${x-5},${T-7} ${x+5},${T-7} ${x},${T}`,fill:"#fed083"});
+    shape(mark,"title",{},labels.join("\n"));
+  }
   const marker = shape(p, "line", {
-    x1: X(cursor),
+    x1: X(hitSeries?hitCursor:cursor),
     y1: T,
-    x2: X(cursor),
+    x2: X(hitSeries?hitCursor:cursor),
     y2: h - B,
-    stroke: "#566a70",
+    stroke: "#f0ddba",
     "stroke-dasharray": "2 3",
   });
   const update = (e) => {
     const b = p.getBoundingClientRect();
-    cursor = Number(
+    const pos = Number(
       Math.max(0, Math.min(maxT, ((((e.clientX - b.left) * w) / b.width - L) / W) * maxT)).toFixed(4),
     );
-    marker.setAttribute("x1", X(cursor));
-    marker.setAttribute("x2", X(cursor));
+    if(hitSeries)hitCursor=Math.round(pos);else cursor=pos;
+    marker.setAttribute("x1", X(hitSeries?hitCursor:cursor));
+    marker.setAttribute("x2", X(hitSeries?hitCursor:cursor));
     readout();
+    if(!state.team.length)return;
+    const t=hitSeries?hitCursor:cursor,x=X(t);
+    tip.innerHTML='<b>'+(hitSeries?'0 AV · 第 '+t+' 笔':number(t,3)+' AV')+'</b>'+state.builds.map((build,i)=>{
+      const v=plotValue(i,t),rel=ratio(v,plotValue(baseline,t));
+      const label=!Number.isFinite(v)?(results[i].victory && !hitSeries && t>results[i].line.at(-1).t?'已清场':'—'):
+        axis==='ratio'?(Number.isFinite(rel)?number(rel*100,3)+'%':'—'):pretty(v,metric);
+      return '<div style="color:'+plotColors[i%plotColors.length]+'"><span>'+esc(build.name)+'</span><strong>'+label+'</strong></div>';
+    }).join('');
+    tip.hidden=false;
+    tip.style.left=Math.max(4,Math.min(w-tip.offsetWidth-4,x+tip.offsetWidth+16>w?x-tip.offsetWidth-12:x+12))+'px';
   };
+  p.onpointerleave=()=>{tip.hidden=true;};
+  p.onpointercancel=()=>{tip.hidden=true;};
+  p.onpointerup=e=>{if(e.pointerType!=='mouse')tip.hidden=true;};
   p.onpointermove = (e) => {
     if (e.pointerType === "mouse" || e.buttons) update(e);
   };
@@ -1083,6 +1286,7 @@ function draw() {
   readout();
 }
 $("resultnote").onclick = (e) => {
+  if(e.target.dataset.phaseLog!=null)return openReplay(active,+e.target.dataset.phaseLog);
   if (e.target.id === "scopejump") {
     $("libtype").value = "scope";
     showTab("library");
@@ -1114,8 +1318,14 @@ $("av").onchange = (e) => {
   globalChange();
 };
 $("endpoint").onclick = () => {
-  cursor = state.options.av;
+  if(hitSeries)hitCursor=Infinity;else cursor = visibleHorizon();
   draw();
+};
+$("toggleOpening").onclick=()=>{openingChoice=!hitSeries;hitCursor=Infinity;draw();};
+$("hitNumber").onchange=e=>{hitCursor=e.target.checkValidity()&&e.target.value!==""?+e.target.value:Infinity;draw();};
+$("showFullBattle").onclick=()=>{
+  const end=Number($("showFullBattle").dataset.clock);
+  if(end>0){state.options.av=cursor=end;globalChange();}
 };
 $("cursor").onchange = (e) => {
   if (!e.target.value || !e.target.checkValidity()) {
@@ -1160,7 +1370,7 @@ function eventFilters() {
     b,
   );
   $("eventactor").innerHTML = opts(
-    [["all", "所有来源"], ["0", "羁绊本体"], ["-2","投资策略本体"], ...combatTeam().map((x) => [x.id, nameOf(x.id)])],
+    [["all", "所有来源"], ...[...new Set((results[+b]?.logs||[]).filter(e=>["enemy","enemyInsert","phase"].includes(e.kind)).map(e=>e.actor))].map(n=>["enemy-"+n,n]), ["0", "羁绊或场地"], ["-2","投资策略本体"], ...combatTeam().map((x) => [x.id, nameOf(x.id)])],
     a,
   );
   if (!$("events").hidden) eventList();
@@ -1170,7 +1380,7 @@ function filteredLog() {
     a = $("eventactor").value,
     q = $("eventfilter").value.trim();
   return (z?.logs || []).filter(
-    (x) => (a === "all" || String(x.id) === a) && (!q || [x.label, x.trigger, x.actor].some((v) => v.includes(q))),
+    (x) => (a === "all" || String(x.id) === a || a==="enemy-"+x.actor || a==="enemy-"+x.trigger) && (!q || [x.label, x.trigger, x.actor, x.phaseEnd?'第 '+x.phase+' 管耗尽':''].some((v) => v.includes(q))),
   );
 }
 function eventList() {
@@ -1199,13 +1409,13 @@ function eventList() {
           "</td><td>" +
           esc(x.actor) +
           "</td><td>" +
-          esc(x.label) +
+          esc(x.label)+(x.phaseEnd?' · 第 '+x.phase+' 管耗尽':'') +
           "</td><td>" +
           esc(x.trigger || "—") +
           "</td><td>" +
           number(x.power, 2) +
           "</td><td>" +
-          (x.formula || x.advance || x.speedChange?'<button type="button" class="packet" data-log="'+(page*size+i)+'">'+(x.advance?"拉条明细":x.speedChange?"变速明细":number(x.amount,2))+'</button>':number(x.amount,2)) +
+          (canInspect(x)?'<button type="button" class="packet" data-log="'+(page*size+i)+'">'+(x.penaltyDetail?"罚时明细":x.advance?"拉条明细":x.speedChange?"变速明细":x.enemyAction?"行动计算":x.kind==="state"||x.kind==="phase"?"数值变化":!x.amount?"计算明细":number(x.effective??x.amount,2))+'</button>':number(x.amount,2)) +
           "</td></tr>",
       )
       .join("") +
@@ -1214,7 +1424,7 @@ function eventList() {
 for (const k of ["eventbuild", "eventactor", "eventfilter"])
   $(k).oninput = () => {
     page = 0;
-    eventList();
+    if(k==="eventbuild")eventFilters();else eventList();
   };
 $("closePacket").onclick=()=>$("packetDialog").close();
 function packetDetail(x) {
@@ -1222,6 +1432,15 @@ function packetDetail(x) {
   const list=parts=>'<dl class="factors">'+(parts||[]).map(([k,v])=>'<dt>'+esc(k)+'</dt><dd>'+n(v)+'</dd>').join("")+'</dl>';
   $("packetTitle").textContent=x.actor+" · "+x.label;
   let body="<p>"+number(x.av,6)+" AV"+(x.trigger?" · "+esc(x.trigger):"")+"</p>";
+  if(x.penaltyDetail){
+    const d=x.penaltyDetail;
+    const before=d.override!=null?n(d.override):n(d.node)+' + '+n(d.division);
+    const formula=d.exempt?'免罚 → 0':'max(0, '+before+' − '+n(d.layout)+' − '+n(d.trauma)+') = '+n(d.total);
+    body+=list([['节点基础罚时',d.node],['段位加罚',d.division],...(d.override!=null?[['手填减免前总额',d.override]]:[]),['行动复苏',-d.layout],['创伤小组',-d.trauma],['实际罚时 AV',d.total]])+
+      '<p class="equation">'+formula+' AV</p>';
+  }
+  if(Number.isFinite(x.effective))body+="<p>公式伤害 "+number(x.amount,4)+"。对 "+esc(x.target)+(x.phase?' 第 '+x.phase+' 管':'')+" 扣血 "+number(x.hpLoss??x.effective,4)+"，共有护盾吸收 "+number(x.absorbed||0,4)+"。本笔计入曲线 "+number(x.effective,4)+"，溢出或被免死挡下 "+number(x.excess||0,4)+"。破盾引发的敌方自损单独记录。</p>";
+  body+=packetProof(x);
   if(x.speedChange){
     const a=x.speedChange;
     body+=list([["原行走速度",a.before],["新行走速度",a.after],["事件结算后剩余距离",a.distance],["按原速度预计出手 AV",a.from],["按新速度预计出手 AV",a.to],["单独变速折合提前 AV",a.saved]])+"<p>两次预测使用相同剩余距离。后续变速和拉条会继续改变出手时刻。</p>";
@@ -1229,14 +1448,15 @@ function packetDetail(x) {
     const a=x.advance;
     body+=list([["当前行走速度",a.speed],["提前比例",a.rate],["原距离",a.before],["剩余距离",a.after],["原预计行动 AV",a.from],["新预计行动 AV",a.to],["本次折合提前 AV",a.saved]])+
       "<p>新距离 = max(0, 原距离 − 10000 × 提前比例)。折合提前 AV = 实际扣除距离 ÷ 当前行走速度。</p>";
-  }else{
+    if(a.zeroOrder)body+="<p>此次拉至零位的顺序为 #"+n(a.zeroOrder)+"。"+(a.before===0?"拉条前已就绪，本次节省 0 AV，仍刷新下回合的优先顺序。":"与其他零位单位竞争时，最后一次拉至零位的单位优先。")+"</p>";
+  }else if(x.formula){
     const f=x.formula;
     if(f.origin)body+="<p class=footnote>"+esc(f.origin)+"</p>";
     body+=(f.baseParts?.length?"<h3>基数</h3>"+list(f.baseParts)+'<p class="equation">'+f.baseParts.map(p=>n(p[1])).join(" × ")+' = '+n(f.factors[0][1])+"</p>":"")+
-      "<h3>本次结算</h3>"+list(f.factors)+'<p class="equation">'+f.factors.map(p=>n(p[1])).join(" × ")+" = <b>"+n(x.amount)+"</b></p>"+
-      (f.inputs?.length?'<details><summary>查看乘区输入</summary>'+list(f.inputs)+'<p>防御区 = (攻击方等级 + 20) ÷ [(攻击方等级 + 20) + (目标等级 + 20) × max(0, 1 − 减防及无视防御)]。抗性区 = 1 − clamp(目标抗性 − 穿透及减抗, −1, 0.9)。</p></details>':"");
+      "<h3>本次结算</h3>"+list(f.factors)+'<p class="equation">'+f.factors.map(p=>n(p[1])).join(" × ")+" = <b>"+n(f.result??x.amount)+"</b></p>"+
+      (f.inputs?.length?'<details><summary>查看乘区输入</summary>'+list(f.inputs)+'<p>防御区 = (攻击方等级 + 20) ÷ [(攻击方等级 + 20) + 目标当前防御 ÷ 10 × max(0, 1 − 减防及无视防御)]。抗性区 = 1 − clamp(目标抗性 − 穿透及减抗, −1, 0.9)。</p></details>':"");
   }
-  $("packetBody").innerHTML=body;$("packetDialog").showModal();
+  $("packetBody").innerHTML=body;$("packetDialog").showModal();$("packetDialog").scrollTop=0;
 }
 $("log").onclick = (e) => {
   if(e.target.dataset.log!==undefined){const x=filteredLog()[Number(e.target.dataset.log)];if(x)packetDetail(x);return;}
@@ -1248,13 +1468,20 @@ $("log").onclick = (e) => {
 $("exportlog").onclick = () => {
   const z = results[+$("eventbuild").value];
   if (!z?.logs) return;
+  let total=0;
   const cells = (v) => '"' + String(v).replaceAll('"', '""') + '"';
   download(
     "战斗记录.csv",
     "\ufeff" +
       [
-        ["行动值", "归属", "动作", "类型", "触发者", "有效强度", "伤害","公式或行动提前明细"],
-        ...z.logs.map((x) => [x.av, x.actor, x.label, x.kind, x.trigger, x.power, x.amount,JSON.stringify(x.formula||x.advance||x.speedChange||null)]),
+        ["行动值", "归属", "动作", "类型", "触发者", "有效强度", "伤害","公式或行动提前明细",
+          "序号","目标","敌方槽位","阶段","公式伤害","实际扣血","共有护盾吸收","计入曲线","溢出与免死","敌方来伤","累计队伤","行动首行序号","数值变化","敌方决策","数值计算过程"],
+        ...z.logs.map((x,i) => {
+          const p=packetAmounts(x);total+=p.total;
+          return [x.av,x.actor,x.label,x.kind,x.trigger,x.power,x.amount,JSON.stringify(x.formula||x.advance||x.speedChange||x.penaltyDetail||null),
+            i+1,x.target??(x.kind==="incoming"?x.actor:""),x.slot??"",x.phase??"",p.formula,x.hpLoss??"",x.absorbed??"",p.total,x.excess??"",p.incoming,total,
+            x.auditStart==null?"":x.auditStart+1,JSON.stringify(x.changes||null),JSON.stringify(x.aiDetail||x.enemyAction||null),JSON.stringify(x.ops||z.enemyHistory?.[x.enemyFrame]?.ops||null)];
+        }),
       ]
         .map((row) => row.map(cells).join(","))
         .join("\r\n"),
@@ -1326,14 +1553,20 @@ $("traits").onclick=e=>{
   if(id===100102)detail+=row("按当前已穿装备折算","仙舟成员伤害增幅 +"+number(runtimeStats.fleet*100,2)+"%。队员装备栏可标记舰队变化来源，对应进阶与特权装备分别按 3 件与 6 件计数。");
   if(id===100802){
     const list=[[0,"未指定"],...Object.values(DB.gear).filter(g=>g.cat==="Craftable").map(g=>[g.id,g.name])];
-    const slots=state.builds[active].cfg.scriptGear||Array.from({length:3},()=>({id:0,type:"attack"}));
+    const slots=runtimeStats.scriptGear?.length?runtimeStats.scriptGear:Array.from({length:3},()=>({id:0,type:"attack"}));
     detail+=row("本阵容实际获得","全队伤害增幅 +"+number(100*runtimeStats.scriptTeam,2)+"%。"+
       Object.entries(runtimeStats.scriptOwners).map(([uid,v])=>nameOf(+uid)+" 自身另加 "+number(100*v,2)+"%").join("，"))+
-      "<p>按本局揭示的装备与类型填写。同名普通与特权装备均参与计算。</p><div class='fieldgrid'>"+
+      "<p>这里显示当前方案揭示的三件装备。可手动覆盖，同名普通与特权装备均参与计算。</p><button type='button' id='autoScriptGear'>从本季剧本模板选择</button><div class='fieldgrid'>"+
       slots.map((x,i)=>sel("scriptItem"+i,"剧本装备 "+(i+1),list,x.id)+sel("scriptType"+i,"效果",[['attack','输出 · 装备者'],['support','辅助 · 全队']],x.type)).join("")+"</div>";
+  }
+  if(id===101202 && runtimeStats.menuTemplate){
+    const items=DB.encounters.equipTemplates[101202][runtimeStats.menuTemplate][0];
+    detail+=row('本局菜单 '+runtimeStats.menuTemplate,items.map((id,i)=>DB.gear[id].name+(i===0||tier.n>=3?'（已解锁）':'（三人解锁）')).join('、')+'。在角色改件栏指定实际穿戴者。');
   }
   if(id===100702)detail+=row("当前连携",number(cursor,3)+" AV 已行动 "+S.at(result.line,cursor).cloudTurns+" 次，全队伤害增幅 +"+number(S.at(result.line,cursor).cloudTurns*tier.params[5]*100,2)+"%");
   if(id===200802 && runtimeStats.counterKing)detail+=row("反击王",nameOf(runtimeStats.counterKing)+"，获得后台 "+runtimeStats.counterSupports+" 位反击成员加成，伤害增幅 +"+number(100*tier.params[0]*runtimeStats.counterSupports,2)+"%，生命增幅 +"+number(100*tier.params[1]*runtimeStats.counterSupports,2)+"%");
+  if(id===200802 && runtimeStats.counterKing)detail+=row("本次模拟", "后台星徽提供 "+number(100*runtimeStats.counterIgnore,1)+"% 无视防御。挑衅触发 "+runtimeStats.tauntCount+" 次，结束时充能 "+runtimeStats.counterCharge+" 点。攻击前已有 "+tier.params[3]+" 点才消耗，命中目标中生命上限最高者立即行动。");
+  if(id===200102 && tier)detail+=row("本次模拟","触发 KO "+runtimeStats.koCount+" 次。每个目标按血条分别累计 "+number(100*tier.params[1],1)+"% 非真实有效伤害，追击成员每次攻击命中额外加 "+number((state.options.baseAttack??S.stageBasis(DB,state.options).attack)*tier.params[0],0)+"。战斗记录可检索 KO。共盾和共享生命在同帧的判定仍待实测。");
   if(id===101102){
     const p=tier.params,s=state.builds[active].cfg, list=[];
     if(s[130902])list.push("知更鸟 · 全队伤害增幅 +"+number(100*p[14]*(p[5]+p[4]*runtimeStats.cap),2)+"%");
@@ -1356,6 +1589,11 @@ $("traits").onclick=e=>{
   $("traitDetail").innerHTML=detail;$("traitDialog").showModal();
 };
 $("closeTrait").onclick=()=>$("traitDialog").close();
+$("traitDetail").onclick=e=>{
+  if(e.target.id!=='autoScriptGear')return;
+  const b=state.builds[active];delete b.cfg.scriptGear;b.rollConfirmed=false;shownRoll='';
+  $("traitDialog").close();globalChange();
+};
 $("traitDetail").onchange=e=>{
   if(/^dance[01]$/.test(e.target.id)){
     const cfg=state.builds[active].cfg, {slots,eligible}=S.danceSlots(DB,state.team,cfg,state.options);
@@ -1371,7 +1609,7 @@ $("traitDetail").onchange=e=>{
     $("gardenEditor").open=true;$(focus)?.focus();return;
   }
   const m=/^script(Item|Type)([0-2])$/.exec(e.target.id);if(!m)return;
-  const cfg=state.builds[active].cfg,slots=clone(cfg.scriptGear||Array.from({length:3},()=>({id:0,type:"attack"})));
+  const cfg=state.builds[active].cfg,slots=clone(cfg.scriptGear||results[active]?.traitStats?.scriptGear||Array.from({length:3},()=>({id:0,type:"attack"})));
   const i=Number(m[2]);
   if(m[1]==="Item"){
     const id=Number(e.target.value);
@@ -1413,6 +1651,7 @@ function library() {
   const values =
     category === "role"
       ? DB.roles
+      : category==="enemy"?Object.entries(DB.encounters.monsters).map(([id,m])=>({id,name:m.name+" #"+id}))
       : category === "gear"
         ? Object.values(DB.gear)
         : category === "trait"
@@ -1436,7 +1675,20 @@ function reference() {
     k = $("libitem").value,
     r = DB.roles.find((x) => x.id === +k);
   let out = "";
-  if (type === "scope") {
+  if(type==="enemy"){
+    const m=DB.encounters.monsters[k];
+    if(!m){$("reference").textContent="无匹配的敌方实例。";return;}
+    const field=Encounters.rows(DB,state.options),diff=results[active]?.difficultyReport?.adjusted??field.diff,
+      rows=[1,2,3,4].map(star=>Encounters.stats(DB,field,{id:+k,star},diff));
+    const camp=Object.values(DB.encounters.camps).filter(c=>c.ids.includes(+k)).map(c=>c.name);
+    out='<div class="enemy-head"><img alt="'+esc(m.name)+'" src="'+IMG['enemy'+m.pic]+'"><div><h2>'+esc(m.name)+'</h2><p>实例 '+esc(k)+' · 模板 '+m.template+' · '+esc(camp.join('、')||'召唤物或词条单位')+'</p></div></div>'+
+      '<p>当前关卡 '+esc(field.key)+'，难度 '+diff+'。'+(field.stageGroup?'含推定关卡组 #'+field.stageGroup+'。':'未计关卡组。')+'不含词条和单体手填值。</p><table><tr><th>星级</th><th>生命</th><th>攻击</th><th>防御</th><th>速度</th><th>白韧</th></tr>'+
+      rows.map((r,i)=>'<tr><th>'+(i+1)+'</th>'+[r.hp,r.atk,r.def,r.speed,r.tough].map((v,j)=>'<td>'+baseButton(k,i+1,diff,['hp','atk','def','speed','tough'][j],v)+'</td>').join('')+'</tr>').join('')+'</table>'+
+      '<p>弱点 '+esc(m.weak.map(x=>names[x]).join('、'))+'。属性抗性 '+esc(Object.entries(m.res).map(([k,v])=>names[k]+' '+number(v*100)+'%').join('、')||'0%')+'。</p>'+
+      '<p>状态抗性 '+esc(Object.entries(m.immunities).map(([k,v])=>k+' '+number(v*100)+'%').join('、')||'无单列抗性')+'。阶段生命倍率 '+esc(m.phases.join(' / '))+'。</p>'+
+      '<h3>技能与行动</h3>'+enemyTestReport(k)+m.skills.map(x=>'<details><summary>'+esc(x.name)+' · '+esc(x.key)+'</summary>'+skillProof(m,x)+'</details>').join('')+
+      '<h3>客户端绑定</h3><p>AI '+esc(m.ai)+' · '+esc(m.source)+'</p><p>召唤表 '+esc(m.summon.map(id=>(DB.encounters.monsters[id]?.name||'未知实例')+' #'+id).join('、')||'空')+'</p>';
+  }else if (type === "scope") {
     const files = DB.info;
     const counts = Object.fromEntries(Object.entries(DB.numeric).filter(([,v]) => typeof v === "object").map(([k,v]) => [k,Object.keys(v).length]));
     const binary = Object.values(DB.scripts).map((s) => s.binary).filter((b) => b?.count);
@@ -1460,7 +1712,7 @@ function reference() {
       row("行为数据包", binary.length + " 个文件中的 " + number(binary.reduce((n,b) => n+b.count,0),0) +
         " 条表达式在本机匹配了运算码、常数及变量编号。同一能力内按表达式去重；匹配位置在能力名附近 32 KiB 范围。事件分支和先后另外依行为树建模。\n" +
         files.behavior.file + "\nSHA-256 " + files.behavior.sha256) +
-      "<h3>当前战斗场景</h3><p>单个无限生命首领，独立行动条，可削韧。参考生命供百分比伤害读取。木桩按基础仇恨从前台抽取单体，或按设置攻击全体前台。普通受击回能乘能量恢复效率，满能时可以在同一行动值施放终结技。选敌与状态命中各有独立随机序列。此场景模拟受击事件，省略扣血、反击、击杀回能和跨波换怪。暴击与幸运按期望计算。</p>" +
+      "<h3>战场模式</h3><p>新建阵容默认使用「敌方与关卡」选择的本季敌人，各自拥有生命、韧性与行动条。可展开敌人卡片检查技能，或录入实战行动顺序。以下为木桩对照模式。</p><p>单个无限生命首领，独立行动条，可削韧。参考生命供百分比伤害读取。木桩按基础仇恨从前台抽取单体，或按设置攻击全体前台。普通受击回能乘能量恢复效率，满能时可以在同一行动值施放终结技。选敌与状态命中各有独立随机序列。此场景模拟受击事件，省略扣血、反击、击杀回能和跨波换怪。暴击与幸运按期望计算。</p>" +
       "<h3>伤害与归属</h3><p>昔涟的首波被动伤害整次排除。战斗中触发的昔涟结界真实伤害随触发角色记录。欢愉按等级伤害基数、欢愉度、增笑、笑点系数及适用乘区结算。</p><p>可解析的普攻、战技和终结技按主目标分段，其他有明确数值的技能采用技能表倍率估算。直伤乘入有效攻击或技能指定属性、增伤、期望暴击、等级防御、抗性、易伤、韧性状态、对应站位强度与独立倍率。持续伤害按施加者记账。击破与超击破使用等级基数、韧性和击破特攻。多数持续效果取触发时的面板；部分技能在游戏中的快照、逐段抢破及同帧优先级可能改变名次。</p>" +
       "<h3>已接入的数据与执行差异</h3><p>63 个角色条目、34 项羁绊、146 件装备与改件、64 套遗器与位面。" +
       DB.roles.reduce(
@@ -1696,4 +1948,6 @@ $("libtype").onchange = () => {
   library();
 };
 $("libitem").onchange = reference;
+/*__ENCOUNTER_UI__*/
+/*__REPLAY_UI__*/
 render();

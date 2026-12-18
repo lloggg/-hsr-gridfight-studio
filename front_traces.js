@@ -158,9 +158,9 @@ const FrontTraces=(()=>{
     }
     return {kind,skill:s,free};
   }
-  function action(b,u,s,kind,tag){
+  function action(b,u,s,kind,tag,openingTarget){
     if(!s && tag!=="召唤物行动")return false;
-    const a=s?.params||[],p=skill(u,"SkillP01"),v=target(b,u),ult=kind==="ult",cast=kind==="skill",follow=kind==="follow";
+    const a=s?.params||[],p=skill(u,"SkillP01"),v=openingTarget||target(b,u),ult=kind==="ult",cast=kind==="skill",follow=kind==="follow";
     const hit=(rate,label=s.name,k=kind,owner=u,basis="atk",element=owner.r.element)=>b.hit(owner,k,()=>b.damageBase([[basis==="hp"?"生命上限":basis==="def"?"防御力":"攻击力",owner.panel[basis]],["技能倍率",rate]]),label,{element});
     const basic=()=>b.simple(u,s,kind);
     const groupHeal=(amount)=>front(b).forEach(x=>heal(b,u,x,amount));
@@ -291,7 +291,7 @@ const FrontTraces=(()=>{
       actor.hanyaDmg=actor.turns+skill(h,"SkillP01")[1];
       if(++h.burdenHits%2===0){h.burden--;b.sp=Math.min(b.spCap,b.sp+1);actor.hanyaATK=actor.turns+trace(h,6)[1];energy(h,trace(h,8)[0]);}
     }
-    if(w?.partner===actor && tag!=="召唤物行动"){energy(w,trace(w,7)[1]);b.petDist.set(w.id,Math.max(0,b.petDist.get(w.id)-10000*trace(w,7)[2]));}
+    if(w?.partner===actor && tag!=="召唤物行动"){energy(w,trace(w,7)[1]);b.advancePet(w,trace(w,7)[2],"同袍行动");}
     if(j && (actor===j || live(j,"debtUntil") && actor===j.debtor) && !(actor===j && kind==="follow")){
       const p=skill(j,"SkillP01");j.charge=(j.charge||0)+1;
       if(live(j,"debtUntil") && actor===j.debtor && actor!==j){const a=skill(j,"Skill02");b.consumeHP(actor,a[1],j);b.hit(j,"additional",()=>b.damageBase([["攻击力",j.panel.atk],["收债人倍率",a[2]]]),"收债人附加伤害",{element:actor.r.element});}

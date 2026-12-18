@@ -1,8 +1,11 @@
 /* Single-target, deterministic reference battle for the 4.7 client catalogue. */
 const Simulator = (() => {
+  const E = typeof Encounters !== "undefined" ? Encounters : require("./encounters.js");
   const I = typeof Investments !== "undefined" ? Investments : require("./investments.js");
   const F = typeof FrontTraces !== "undefined" ? FrontTraces : require("./front_traces.js");
+  const T = typeof OpeningTechniques !== "undefined" ? OpeningTechniques : require("./techniques.js");
   const LC = typeof LightCones !== "undefined" ? LightCones : require("./lightcones.js");
+  const Support = typeof Supports47 !== "undefined" ? Supports47 : require("./supports47.js");
   const add = (to, from, factor = 1) => {
     for (const [k, v] of Object.entries(from || {})) to[k] = (to[k] || 0) + v * factor;
     return to;
@@ -26,10 +29,10 @@ const Simulator = (() => {
     front: "前台强度",
     back: "后台强度",
     atk: "攻击力",
-    hp: "生命上限",
+    currentHP:"当前生命", hp: "生命上限",
     def: "防御力",
     energy: "能量 / 专属资源",
-    hitsTaken: "累计被木桩击中次数",
+    hitsTaken: "累计受击次数",
     hitEnergy: "累计受击实得能量",
     history: "角色累计值（薪火、战勋等）",
     crit: "暴击率",
@@ -91,6 +94,10 @@ const Simulator = (() => {
     "030702",
     "0308",
     "0405",
+    "040602",
+    "0506",
+    "0508",
+    "200802",
     "0407",
     "040802",
     "0505",
@@ -114,7 +121,8 @@ const Simulator = (() => {
     "200902",
   ]);
   const implementedSets = new Set([
-    101, 102, 104, 105, 108, 109, 110, 111, 116, 117, 119, 120, 122, 124, 134, 301, 302, 303, 304, 305, 306, 307,
+    106, 114, 115, 125, 132, 320,
+    101, 102, 104, 105, 108, 109, 110, 111, 113, 116, 117, 119, 120, 122, 124, 134, 301, 302, 303, 304, 305, 306, 307,
     308, 309, 310, 311, 312, 313, 314, 315, 316, 317, 319, 322, 325, 326, 328, 329, 330,
   ]);
   // Saved values displayed in the season's GridFightRoleRemark table, in game units.
@@ -124,7 +132,7 @@ const Simulator = (() => {
   };
   const appointments = {1504:"巡海游侠",1224:"师父",1314:"收债人"};
   const backPrimary = {1105:"Skill01",1205:"Skill11",1208:null,1212:"Skill21",1221:null,
-    1224:"Skill11",1225:"Skill11",1317:"Skill14",1321:"SkillP01",1404:"Skill21",1408:"Skill22",
+    1224:"Skill11",1225:"Skill11",1317:"Skill14",1321:"SkillP01",1403:null,1404:"Skill21",1408:"Skill22",
     1501:"Skill11",1502:"Skill01",1503:"Skill11",1314:"Skill01",1413:"Skill01"};
   const backSkill = aid => Object.hasOwn(backPrimary,aid) ? backPrimary[aid] : "Skill02";
   function defaults(r) {
@@ -144,8 +152,12 @@ const Simulator = (() => {
   }
   const gemId = 350701;
   function danceCandidates(db, team, build) {
-    return team.filter(u => byId(db,u.id)?.traits.includes(101002) ||
-      (build[u.id]?.gear || []).some(id => db.gear[id]?.func==="OriginEmblem" && db.gear[id].args.includes(101002)));
+    const active=build.investments?I.selections(db,team,build).activeLights:[];
+    return team.filter(u => {
+      const light=active.find(l=>l.owner===u.id)?.id;
+      return light!==120902 && (byId(db,u.id)?.traits.includes(101002) || light!==100203 &&
+        I.awardGear(db,u,build[u.id],build.investments).some(id=>db.gear[id]?.func==="OriginEmblem" && db.gear[id].args.includes(101002)));
+    });
   }
   function danceSlots(db, team, build, options) {
     const eligible=danceCandidates(db,team,build).map(u=>u.id);
@@ -165,7 +177,7 @@ const Simulator = (() => {
     return team.filter((u,i)=>counts[i]===max).map(u=>u.id);
   }
   function population(db, opts, worn, build={}) {
-    const owned = opts.gems ?? worn, level = db.scenario.levels[opts.teamLevel];
+    const owned = opts.gems ?? worn, level = db.scenario.levels[build.investments?.strategies.includes(302901)?Math.min(7,opts.teamLevel):opts.teamLevel];
     if (!level || !Number.isInteger(opts.teamLevel)) throw Error("团队等级无效。");
     if (!Number.isSafeInteger(owned) || owned < worn) throw Error("宝钻持有数须为非负整数，且须包含已穿戴的宝钻。");
     const expansion=build.investments?.strategies.includes(352901) ? db.scenario.investments.strategy[352901].params[0] : 0;
@@ -431,6 +443,7 @@ const Simulator = (() => {
     };
   }
   const optionDefaults = {
+    techniques: "on", mazeLeader: 0,
     av: 100,
     teamLevel: 10,
     dummyAttack: "single",
@@ -457,17 +470,40 @@ const Simulator = (() => {
   class Battle {
     constructor(db, team, settings, opts, planner=null, record=true) {
       this.db = db;
-      this.planner=planner;this.record=record;
+      this.planner=planner;this.record=record;this.turnOrder=new E.TurnOrder();
       this.o = { ...optionDefaults, ...opts };
       this.o.baseAttack ??= stageBasis(db,this.o).attack;
       validate(db, team, settings, this.o);
+      const field=this.o.enemyMode==='encounter'?E.rows(db,this.o):null;
+      if(field && !field.slots.length)throw Error("本节点为补给，没有战斗。");
+      this.penalty=0;
+      this.layoutStats=this.o.fullLayout===true || field&&this.o.fullLayout!==false ? E.layout(db):null;
+      if(field){
+        const first=E.stats(db,field,field.slots[0]);
+        Object.assign(this.o,{hp:first.hp,tough:first.tough,enemySpeed:first.speed,effectRes:first.effectRes,reduce:first.reduce,
+          level:first.level,weak:E.data(db).monsters[field.slots[0].id].weak.join(','),enemyType:field.node[0]==='Boss'?'boss':'normal'});
+        this.fieldSetup=field;
+      }
+      if(settings.investments?.strategies.includes(302901))this.o.teamLevel=Math.min(7,this.o.teamLevel);
       const selection=I.selections(db,team,settings);
-      this.u = team.map(u=>{
-        const original=settings[u.id], role=byId(db,u.id), light=selection.activeLights.find(l=>l.owner===u.id)?.id;
-        const promoted=light===100001 && role.cost===1 ? Math.min(4,original.star+1) :
-          light===100002 && role.cost===2 ? Math.max(3,original.star) : original.star;
-        return unit(db,u,promoted!==original.star && role.stars[promoted]?{...original,star:promoted}:original);
-      });
+      this.investSeed=this.o.seed>>>0;
+      const saved=settings;
+      if(Array.isArray(settings.equipmentPath)){
+        const branch=I.resolveEquipment(db,team,settings,settings.equipmentPath);
+        settings=branch.cfg;this.lightspeedTarget=branch.lightspeed;
+      }else settings=I.battleBuild(this,team,settings,selection);
+      this.u=team.map(u=>unit(db,u,settings[u.id]));
+      for(const l of selection.activeLights){
+        const u=this.u.find(v=>v.id===l.owner);
+        if(l.id===120902)u.traits.clear();
+        if(I.specialTraits[l.id])u.traits.add(I.specialTraits[l.id]);
+        if(l.id===110302 && (u.side==='Back'||!specialResources.has(u.aid))){
+          // All normal energy writers (hits, gear, allies and continuous recharge) share this reservoir.
+          let stored=u.energy;
+          Object.defineProperty(u,'energy',{get:()=>stored,set:n=>{stored=Math.min(stored,n);}});
+          u.energyLocked=true;
+        }
+      }
       this.native=new Map(this.u.filter(v=>v.nativeFront && !v.inactive).map(v=>[v.aid,v]));
       this.aeon=this.find(1511);this.yao=this.find(1502)||this.native.get(1502);this.summer=this.find(1513);this.punch=0;this.ahaDist=10000;
       if(this.yao)this.yao.joyField=!this.yao.nativeFront;
@@ -491,7 +527,7 @@ const Simulator = (() => {
         this.scalesIL=0;
       }
       this.t = 0;
-      this.sp = 3;
+      this.sp = this.layoutStats?4:3;
       this.foeDist = 10000;
       this.baseWeak = new Set(this.o.weak.split(",").filter(Boolean));
       this.weak = new Set(this.baseWeak);
@@ -501,6 +537,7 @@ const Simulator = (() => {
       this.red = 0;
       this.enemyTurns = 0;
       this.teamDmg = 0;
+      this.settlement={formulaDamage:0,hpLoss:0,absorbed:0,excess:0};
       this.nonTrueDmg=0;
       if(this.cyrene){
         const u=this.cyrene,others=this.u.filter(v=>v!==u && (db.scenario.chrysos.includes(v.id) || v.r.path==="Memory")).length;
@@ -515,11 +552,19 @@ const Simulator = (() => {
       this.line = [];
       this.pending = [];
       this.warn = new Set();
+      for(const u of this.u.filter(v=>saved[v.id])){
+        const base=saved[u.id], changes=[];
+        if(base.star!==u.cfg.star)changes.push(u.cfg.star+'星');
+        if(base.eid!==u.cfg.eid)changes.push('星魂 '+u.cfg.eid);
+        if(base.gear.join()!==u.cfg.gear.join()||base.mod!==u.cfg.mod)changes.push([...u.cfg.gear,u.cfg.mod].filter(Boolean).map(id=>db.gear[id].name).join('、'));
+        if(changes.length)this.row(u,'入场配置 · '+changes.join(' / '));
+      }
       this.dot = new Map();
       this.debuff = new Map();
       this.statusOwners=new Map();
       this.rng = this.o.seed >>> 0;
       this.targetRng = this.o.seed >>> 0;
+      this.bounceRng = this.o.seed >>> 0;
       this.skillRng = this.o.seed >>> 0;
       this.pamStore = 0;
       this.dotVersion = 0;
@@ -556,10 +601,11 @@ const Simulator = (() => {
       this.rocket=this.p(this.tribbie,"SkillPC01",4);
       this.tribbieUsed=new Set();
       this.blade=this.find(1205);
+      if(this.blade?.side==="Front")Object.assign(this.blade,{bladeLoss:0,bladeCharge:0,bladeFree:this.p(this.blade,'SkillPC01',9),hellUntil:0});
       if(this.blade?.side==="Back"){this.blade.hpFraction=1-this.p(this.blade,"SkillP01",2);this.blade.bladeLoss=1-this.blade.hpFraction;this.blade.bladeCharge=1;}
       this.gearCount=sum(this.u,u=>u.cfg.gear.filter(Boolean).length);
       if(this.forge){
-        const eligible=forgeCandidates(team,settings);
+        const eligible=forgeCandidates(team,saved);
         const id=eligible.includes(this.forge.cfg.forgeTarget)?this.forge.cfg.forgeTarget:eligible[0];
         this.tempered=this.u.find(u=>u.id===id);
       }
@@ -608,9 +654,16 @@ const Simulator = (() => {
           if (this.db.sets[id].rules.some((r) => n >= r.count && r.ability) && !implementedSets.has(+id))
             u.notes.add("套装条件效果：" + this.db.sets[id].name);
         if (u.coneId && LC.limits[u.coneId]) u.notes.add("光锥「"+u.coneName+"」："+LC.limits[u.coneId]);
+        if(u===this.blade&&u.side==='Front'){
+          u.notes.add('本赛季大辟万死按 Skill03_Phase02 清空累计损血。通用行迹保留 50% 和额外回能，以及六魂追击附加倍率，仍需复核。');
+        }else if(u.aid===1409&&u.side==='Back'){
+          u.notes.add('小伊卡记录治疗含溢出。刃将治疗转为耗血后按零治疗记录，跨回调先后及可驱散负面效果的顺序仍需实测。');
+        }
         if (u.cfg.eid > 0)
           for (const e of u.ranks)
             if (
+              !(u===this.blade&&u.side==='Front'&&[1,2,4].includes(e.n)) &&
+              !(u.aid===1409&&u.side==='Back'&&[1,2,4,6].includes(e.n)) &&
               e.text &&
               !Object.keys(e.levels).length &&
               !Object.keys(e.owner).length &&
@@ -624,13 +677,15 @@ const Simulator = (() => {
         else if (![1321,1310,1308,1410,1307,1005,1210,1105,6042].includes(u.aid))
           u.notes.add("该站位的天赋、行迹和星魂尚未全部逐事件校准。赛季赋能："+(u.side==="Front"?u.star.frontText:u.star.backText));
       }
+      for(const g of I.petEmblems(db,selection.plan))for(const id of g.args)this.counts[id]=(this.counts[id]||0)+1;
       for (const [id, n] of Object.entries(this.counts)) {
         const tr = db.traits[id];
         if (!tr) continue;
-        const active = tr.layers.filter((l) => (tr.activation === "Equal" ? n === l.n : n >= l.n)).at(-1);
+        const effective=selection.plan.strategies.includes(330801)?Math.min(4,n):n;
+        const active = tr.layers.filter((l) => (tr.activation === "Equal" ? effective === l.n : effective >= l.n)).at(-1);
         if (active) this.levels[id] = active;
       }
-      this.teamCap=population(db,this.o,wornGems(team,settings),settings);
+      this.teamCap=population(db,this.o,wornGems(team,saved),saved);
       this.band=this.levels[101102]?.params;
       this.garden={};this.gardenTeam={};this.gardenStars=0;
       if(this.levels[100202]){
@@ -643,11 +698,21 @@ const Simulator = (() => {
         if(this.garden[504] && this.find(1413))add(this.gardenTeam,{ExtraAllDamageTypeAddedRatio1:this.garden[504][1]});
         if(this.garden[409])add(this.gardenTeam,{ExtraAllDamageTypeAddedRatio1:(settings.freedStars||0)*this.garden[409][1]});
       }
+      // Borrow only active regular effects after counting. Borrowed memberships never increase a tier.
+      for(const l of selection.activeLights.filter(l=>[100705,120902].includes(l.id))){
+        const u=this.u.find(v=>v.id===l.owner), peers=l.id===120902?this.u.filter(v=>v.side==='Front'&&v!==u):
+          [this.u.find(v=>v.id===l.master&&v!==u)||this.u.find(v=>v!==u)].filter(Boolean);
+        for(const v of peers)for(const trait of v.traits)
+          if(this.levels[trait] && db.scenario.investments.regularTraits.includes(trait))u.traits.add(trait);
+      }
       this.bandDotLuck=this.band && this.u.some(v=>v.aid===1103)?Math.min(1,this.band[10+Math.min(3,this.u.find(v=>v.aid===1103).cfg.star)]*this.band[14]):0;
       this.cloud=this.levels[100702]?.params;this.cloudDist=10000;this.cloudTurns=0;
       this.counterKing=this.levels[200802] && this.u.filter(v=>v.traits.has(200802) && v.side==="Front")
         .sort((a,b)=>b.cfg.gear.filter(Boolean).length-a.cfg.gear.filter(Boolean).length)[0];
       this.counterSupports=this.u.filter(v=>v.traits.has(200802) && v.side==="Back").length;
+      this.counterIgnore=sum(this.u.filter(v=>v.side==='Back'),v=>sum(this.list(v,'200802'),g=>g.params[4]));
+      this.counterCharge=0;
+      this.heatSources=this.u.filter(v=>this.list(v,'0508').length);
       const fleet=this.levels[100102]?.params;
       if(fleet){
         const weight={Basic:1,Craftable:2,Radiant:4};
@@ -656,25 +721,37 @@ const Simulator = (() => {
         }));
         const tier=[5,6,7,8,9].filter(i=>count>=fleet[i]).length-1;
         this.fleetBonus=count*fleet[0]*fleet[10+2*Math.max(0,tier)];
+        if(field){
+          const index=[2,4,6,9].indexOf(this.levels[100102].n);
+          this.ship={speed:(index===3?400:200)+fleet[4]*count,rate:[3,5,8,15][index]*fleet[11+2*Math.max(0,tier)],share:[0,.6,1,1][index],dist:10000};
+        }
       }
       this.scriptTeam=0;this.scriptOwners={};
+      this.scriptGear=settings.scriptGear||[];
+      this.menuTemplate=settings.menuTemplate;
       if(this.levels[100802]){
         const p=this.levels[100802].params;
         for(const v of this.u)for(const g of v.gear){
           const match=(settings.scriptGear||[]).find(x=>x.id && db.gear[x.id].name===g.name.replace(/·特权$/,""));
           if(!match)continue;
+          if(match.type==='unconfirmed'){this.warn.add('剧本装备「'+g.name+'」的局内输出／辅助标记待指定');continue;}
           const factor=v.traits.has(100802)?2:1;
           if(match.type==="support")this.scriptTeam+=p[1]*factor;
           else this.scriptOwners[v.id]=(this.scriptOwners[v.id]||0)+p[0]*factor;
         }
       }
-      this.dancers = danceSlots(db,team,settings,this.o).pair.map(id=>this.u.find(u=>u.id===id)).filter(Boolean);
+      const dancers=this.u.filter(u=>u.traits.has(101002)), requested=settings.dancers??this.o.dancers??[];
+      const slots=[0,1].map(i=>dancers.find(u=>u.id===requested[i] && (!i||requested[i]!==requested[0])));
+      const remaining=dancers.filter(u=>!slots.includes(u));
+      this.dancers=slots.map(u=>u||remaining.shift()).filter(Boolean);
       this.dream = this.dancers.length === 2 ? this.levels[101002]?.params : null;
       if(this.dream)this.counter=this.dream[16];
       this.thorn = this.levels[200202]?.params;
       for (const [id, l] of Object.entries(this.levels))
-        if (![100402, 101002, 200202, 200502,300202,300302,100602].includes(+id) && l.ability)
+        if (![100402, 101002, 200202, 200502,300202,300302,100602,200102,200802,100902].includes(+id) && l.ability)
           this.warn.add("羁绊专属行为：" + db.traits[id].name);
+      if(this.levels[200102])this.warn.add('追击 KO 按非真实有效伤害累计，攻击结束时检查。共盾未破时暂缓斩杀，特殊共享生命和同帧触发顺序待实测。');
+      if(this.levels[200802])this.warn.add('反击按命中对象挑衅，生命上限并列按敌方站位优先。挑衅与转阶段同帧的先后仍需实战核对。');
       this.hys = this.find(1410);
       this.growth = this.hys?.history || 0;
       this.rangerCharge=this.p(this.ranger,"SkillP01",0);
@@ -726,9 +803,21 @@ const Simulator = (() => {
       this.serv = this.find(1103);
       this.fugue = this.find(1225);
       this.hyacine = this.find(1409);
+      if(this.hyacine?.side==='Back'){
+        const h=this.hyacine;
+        // The servant and its summoner both have a SkillP01. The second
+        // entry in modes would otherwise replace the pet's recovery data.
+        const talent=h.star.bs.map(k=>this.db.skills[k]).find(s=>s.key==='SkillP01'&&String(s.id).startsWith('11409'));
+        this.ica={talent,charges:this.p(h,'SkillPC01',4),total:0,marked:new Set(),life:1,layers:0};
+      }
       this.preservation = this.find(1304);
       this.luo = this.find(1203);
       this.fuxuan = this.find(1208);
+      if(this.fuxuan){
+        this.fuxuan.rescues=this.p(this.fuxuan,'SkillPC02',0);
+        this.fuxuan.teamLoss=0;
+        this.fuxuan.notes.add('穷观万界按分摊后的各自防御与减伤结算。与守阵者同时触发时先分摊穷观，乘区先后仍需实测。');
+      }
       this.tune=this.find(1512);
       this.atmosphere=0;this.musicians=0;this.fever=false;this.tuneStore=0;this.turnSerial=0;
       if(this.tune)this.tune.notes.add("晴歌的治疗／护盾触发、律动与六魂储能上限仍待逐事件校准");
@@ -747,7 +836,7 @@ const Simulator = (() => {
       this.darkTurns = 0;
       this.energyCount = 0;
       this.energyActive = false;
-      if (this.night?.side === "Front") this.petDist.set(this.night.id, 0);
+      if (this.night?.side === "Front") this.advancePet(this.night,1,"长夜月入场");
       if (this.pepper)
         this.pepper.energy = Math.min(this.pepper.maxSP, this.pepper.energy + this.p(this.pepper, "SkillPC01", 0));
       if (this.night?.side === "Back") this.night.backSpeed = this.p(this.night, "SkillP01", 3);
@@ -763,18 +852,51 @@ const Simulator = (() => {
         for (const ally of this.u) this.implant(ally.r.element, 3);
       }
       I.prepare(this,selection);
+      for(const u of this.u){
+        if(this.lights.get(u.id)?.id===100205||u.gear.some(g=>g.ability.endsWith('_0607')||g.ability.endsWith('_060702')))this.debuff.set('虚弱',Infinity);
+        if(this.lights.get(u.id)?.id===100307 && [...this.statusOwners.values()].includes(u.id))this.deconstruct(u);
+        if(this.lights.get(u.id)?.id===100304 && u.r.path==='Memory' && (u.petHere||this.petDist.has(u.id)))u.lightSummons=1;
+      }
+      if(field)E.init(this,field);
       LC.init(this);
+      Support.setup(this);
       if(this.drinker)this.spCap+=this.p(this.drinker,"SkillPC02",5);
       this.dragonCharge=this.levels[300102]?.params[7]||0;
       this.panels();
+      if(this.strategies.has(351101)){this.grantFast();this.panels();}
       if(this.strategies.has(350101)) {
         this.initialLucky=new Set(this.u.filter(u=>u.panel.luck>=1).map(u=>u.id));
         this.panels();
       }
+      if(field)E.remember(this,'入场被动后 · 我方开战动作前');
     }
     rank(u,n,i){return u?.ranks.find(e=>e.n===n)?.params[i]||0;}
+    summonPower(){
+      const tier=this.levels[200602];
+      return tier?tier.params[0]+(this.strategies.has(240701)?(this.invest.nonMembers??1)*this.strategies.get(240701)[1]:0):0;
+    }
+    grantFast(){
+      const candidates=this.u.filter(u=>!this.fastRecipients.has(u.id));
+      const u=this.fastRecipients.size?I.sample(this,candidates)[0]:candidates.sort((a,b)=>b.panel.speed-a.panel.speed)[0];
+      if(u){this.fastRecipients.add(u.id);this.row(u,'更快，更幸运 · 速度及幸运率提高');}
+      this.nextFast=candidates.length>1?this.t+this.strategies.get(351101)[3]:null;
+    }
+    trainCrash(){
+      const stage=this.invest.trainStage??(this.levels[100502].n>=10?3:0);
+      const [speed,base,perPower=0]=this.db.scenario.investments.train[stage];
+      const strategy=[240401,240402].reduce((n,id)=>n+(this.strategies.get(id)?.[2]||0),0)||1;
+      for(const weight of [.15,.15,.15,.15,.15,.25]){
+        const factors=[['关卡基础攻击',this.o.baseAttack],['列车倍率（含累计花费开拓力）',base+perPower*this.trainPower],['全速开拓',strategy],['分段比例',weight]];
+        const dmg=product(factors);
+        const credited=this.row(null,'列车撞击',dmg,'follow','开拓银轨','星穹列车');
+        if(this.record)this.logs.at(-1).formula={factors};
+        this.neutralDeconstruction(credited,'列车撞击','星穹列车');
+      }
+      this.nextTrain=stage?this.t+10000/(speed+(this.invest.trainSpeedBonus||0)):null;
+    }
     addPunch(n){
       const old=this.punch;this.punch+=n;
+      if(this.enemies)E.pamPunch(this,n);
       if(this.aeon && !this.aeon.punchGranted && old<this.p(this.aeon,"SkillP01",1) && this.punch>=this.p(this.aeon,"SkillP01",1)){
         this.addVow(this.p(this.aeon,"SkillP01",2));this.aeon.punchGranted=true;
         this.aeon.vowCdUntil=this.aeon.turns+this.p(this.aeon,"SkillP01",9);this.statsDirty=true;
@@ -798,31 +920,38 @@ const Simulator = (() => {
     ahaAdvance(rate,source){
       const speed=this.o.ahaSpeed;if(!speed)return;
       const before=this.ahaDist,after=Math.max(0,before-10000*rate);this.ahaDist=after;
+      if(rate>0)this.turnOrder.distance("aha",after,source);
       this.row(null,source+" · 阿哈行动提前",0,"advance",source,"阿哈时刻");
-      if(this.record)this.logs.at(-1).advance={rate,speed,before,after,saved:(before-after)/speed,from:this.t+before/speed,to:this.t+after/speed};
+      if(this.record)this.logs.at(-1).advance={rate,speed,before,after,saved:(before-after)/speed,from:this.elapsed()+before/speed,to:this.elapsed()+after/speed,zeroOrder:rate>0?this.turnOrder.zero.get("aha")?.sequence:undefined};
     }
     ahaTurn(points,source,natural){
+      for(const l of this.lights.values())if(l.id===100303)points+=l.params[1];
       const before=this.nonTrueDmg;
       if(natural)this.punch=0;
       const emblem=v=>this.list(v,"200702")[0];
       const priority=v=>v===this.aeon?Infinity:(this.db.scenario.elationPriority[v.aid]??200);
       const cast=this.u.filter(v=>!v.inactive && (v.modes.Skill04||emblem(v))).sort((a,b)=>priority(a)-priority(b));
+      this.inAhaTurn=true;
       this.row(null,source+" · "+points+" 笑点",0,"elation","","阿哈时刻");
+      let ahaUsed=false;
       for(const v of cast){
+        if(!ahaUsed && priority(v)>199){this.ahaTraitHit(points,source);ahaUsed=true;}
         if(v.modes.Skill04)this.joySkill(v,points,source,this.nonTrueDmg-before,true);
         else this.joyHit(v,"elation",emblem(v).params[1],"极乐漩涡",points,{trigger:source,amp:natural?1:this.rank(this.yao,4,0)||1});
       }
+      if(!ahaUsed)this.ahaTraitHit(points,source);
       for(const v of cast)this.addEcho(v,points);
       if(this.aeon){
         this.aeon.punchGranted=false;
         if(natural && this.aeon.turns<(this.aeon.formUntil||0))this.addPunch(Math.floor(points*this.p(this.aeon,"SkillAha",0)));
       }
       this.statsDirty=true;
+      this.inAhaTurn=false;
     }
     joySkill(u,points,source,tally=null,ahaTurn=false){
       const skill=u.modes.Skill04;if(!skill)return;
       const p=skill.params,label=skill.name, kind=u===this.summer?"follow":"elation",before=this.nonTrueDmg;
-      const hit=(rate,n=1)=>{for(let i=0;i<n;i++)this.joyHit(u,kind,rate,label,points,{trigger:source,amp:ahaTurn && source!=="自然阿哈时刻"?(this.rank(this.yao,4,0)||1):1});};
+      const hit=(rate,n=1)=>{for(let i=0;i<n;i++)this.joyHit(u,kind,rate,label,points,{trigger:source,ahaSkill:true,amp:ahaTurn && source!=="自然阿哈时刻"?(this.rank(this.yao,4,0)||1):1});};
       this.row(u,"欢愉技 · "+label,0,"elation",source);
       if(u.aid===1501){hit(p[1]);hit(p[0],p[2]);}
       if(u.aid===1502){this.setStatus(u,"凶星低语",p[3]);if(u.side==="Back" || u.nativeFront)this.sp=Math.min(this.spCap,this.sp+1);hit(p[1]*(1+this.rank(u,6,0)));hit(p[5]*(1+this.rank(u,6,0)),p[4]);}
@@ -846,6 +975,19 @@ const Simulator = (() => {
         const recorded=(tally||0)+this.nonTrueDmg-before;
         this.hit(u,"true",()=>scaled("本次参演已记录伤害",recorded,p[1]*(1+this.rank(u,4,1))),"阿哈 · 欢愉技记录",{trigger:source});
       }
+    }
+    ahaTraitHit(points,source){
+      const tier=this.levels[200702];if(!tier)return;
+      const [skill,base]=this.db.scenario.investments.ahaSkill[tier.n];
+      const p=this.invest;
+      const factors=[['80级欢愉基数',this.db.scenario.elationBase[80]],['1 + 欢愉度',1+base[3]+(p.ahaJoy||0)],
+        ['1 + 增笑',1+base[4]],['笑点系数',1+5*points/(points+240)],['暴击期望',1+base[1]*base[2]],
+        ['阿哈伤害增幅（含阿哈大悦）',1+(this.strategies.get(240901)?.[0]||0)+(p.ahaAmp||0)],['阿哈强度系数',p.ahaPower??1]];
+      for(const rate of [...Array(skill[0]).fill(skill[1]),skill[4]]){
+        const parts=[...factors,['欢愉技倍率',rate]];
+        this.neutral(product(parts),'羁绊阿哈 · 欢愉技','Random',source,false,'羁绊阿哈',parts);
+      }
+      this.addPunch(skill[10]);
     }
     navigatorAssist(user,free=false){
       const h=this.navigator,p=h.modes.Skill51.params,self=user===h;
@@ -893,10 +1035,10 @@ const Simulator = (() => {
       if(v===u){
         const hit=(rate,label)=>this.hit(u,"pet",()=>scaled("德谬歌生命上限",u.panel.hp,rate),label,{trigger:"德谬歌额外回合"});
         this.row(u,"德谬歌 · 花与箭的舞曲",0,"pet",automatic?"献予「真我」之诗":"额外回合");
-        hit(u.pet.Skill01.params[0],u.pet.Skill01.name);
+        this.targets("all",()=>{hit(u.pet.Skill01.params[0],u.pet.Skill01.name);this.toughness(u,u.pet.Skill01.stance[1],"pet");});
         const count=u.contributors.size+(automatic?this.rank(u,1,1):0);
         const rate=u.pet.SkillCY14.params[0]+Math.min(u.flowers||0,this.rank(u,4,1))*this.rank(u,4,0);
-        for(let i=0;i<count;i++)hit(rate,"花与箭的舞曲 · 弹射");
+        for(let i=0;i<count;i++)Support.randomHit(this,()=>{hit(rate,"花与箭的舞曲 · 弹射");this.toughness(u,u.pet.Skill01.stance[0],"pet");});
         u.contributors.clear();u.flowers=(u.flowers||0)+1;
         if(automatic){
           this.addMemory(this.rank(u,1,0));u.selfPoems=(u.selfPoems||0)+1;
@@ -911,20 +1053,22 @@ const Simulator = (() => {
         if(v===this.myd && !v.transformed)this.advance(v,skill.params[1],skill.name,u);
         if(v===this.anaxa){this.sp=Math.min(this.spCap,this.sp+skill.params[3]);this.advance(v,1,skill.name,u);}
         if(v===this.hyacine)LC.energy(v,skill.params[1],true);
-        if(v===this.warder && this.petDist.has(v.id))this.petDist.set(v.id,0);
+        if(v===this.warder && this.petDist.has(v.id))this.advancePet(v,1,skill.name);
       }
       this.panels();u.petTurns=(u.petTurns||0)+1;
       const tier=this.levels[200602];
       if(tier && u.petTurns%this.p(u,"SkillPC03",1)===0){
         const past=u.recorded||0;u.recorded=0;
-        const ratio=this.p(u,"SkillPC03",0)+tier.params[0]*this.p(u,"SkillPC03",2);
-        for(let i=0;i<3;i++){
+        const ratio=this.p(u,"SkillPC03",0)+this.summonPower()*this.p(u,"SkillPC03",2);
+        const count=this.livingCount();
+        for(let i=0;i<3;i++)this.targets("all",()=>{
           this.hit(u,"additional",()=>this.damageBase([["昔涟生命上限",u.panel.hp],["冰伤倍率",this.p(u,"SkillPC03",3)],["三段均分",1/3]]),"英雄，如群星永燃 · 冰伤",{noRecord:true});
-          this.hit(u,"true",()=>this.damageBase([["上次释放以来的非真实伤害",past],["召唤力记录比例",ratio],["三段均分",1/3]]),"英雄，如群星永燃 · 记录");
-        }
+          this.hit(u,"true",()=>this.damageBase([["上次释放以来的有效非真实伤害",past],["召唤力记录比例",ratio],["三段均分",1/3],["目标均分",1/count]]),"英雄，如群星永燃 · 记录");
+        });
       }
     }
     dragonShield(u,amount){
+      if(this.enemies)amount*=1+(this.warder.panel.shieldAmp||0);
       const cap=this.warder.panel.atk*this.p(this.warder,"Skill02",0)+this.p(this.warder,"Skill02",1);
       const prior=u.dragonShield||0;
       u.dragonShield=Math.min(prior+amount,cap*this.p(this.warder,"Skill02",3));
@@ -935,18 +1079,346 @@ const Simulator = (() => {
       const u=this.drinker;
       this.scalesIL=Math.min(this.p(u,"Skill03",3)+this.p(u,"SkillPC02",6),this.scalesIL+n);
     }
+    // Avatar_GridFight_S2_Ren_00_Ability: AntiHealShield, MaxHPCompensate and
+    // MWAvatar_Ren_Passive are independent of the generic wave-timer revival.
+    fuxuanScan(){
+      const f=this.fuxuan;
+      if(!f||!f.rescues||f.frozenTurns)return;
+      const threshold=this.p(f,'SkillPC02',1);
+      const target=this.u.filter(v=>v.side==='Front'&&v.hpFraction>0&&v.hpFraction<threshold-1e-10)
+        .sort((a,b)=>a.hpFraction-b.hpFraction)[0];
+      if(target)this.cast(f,'太卜 · 回天',true);
+      return target;
+    }
+    fuxuanHeal(v,base,label){
+      const f=this.fuxuan,rate=1+(f.stat.HealRatioBase||0),amp=Math.max(0,1+f.panel.healAmp);
+      const amount=base*rate*amp,old=(v.hpFraction??1)*v.panel.hp;
+      this.heal(f,v,amount);
+      if(this.record){
+        this.row(f,label+' → '+v.name+' · 治疗 '+Math.round(amount),0,'heal',v===this.blade?'转化为耗血':'');
+        Object.assign(this.logs.at(-1),{changes:[[v.name,'当前生命',old,v.hpFraction*v.panel.hp]],ops:[
+          [v.name,'治疗量','基础治疗 × 提供治疗倍率 × 币战治疗增幅',base+' × '+rate+' × '+amp,amount]
+        ]});
+      }
+    }
+    fuxuanRescue(){
+      const f=this.fuxuan,p=f.modes.SkillPC02.params;
+      const front=this.u.filter(v=>v.side==='Front');
+      // ActivePredicate rechecks HP when the insert actually resolves.
+      const target=front.filter(v=>v.hpFraction>0&&v.hpFraction<p[1]-1e-10)
+        .sort((a,b)=>a.hpFraction-b.hpFraction)[0];
+      if(!target||!f.rescues||f.frozenTurns)return;
+      f.rescues--;
+      this.row(f,'太卜 · 回天 → '+target.name+'，剩余 '+f.rescues+' 点',0,'heal','生命比例最低且低于 '+p[1]*100+'%');
+      for(const [i,v] of front.entries())if(Math.abs(i-front.indexOf(target))<=1)
+        this.fuxuanHeal(v,v.panel.hp*p[2],'回天');
+      for(const v of this.u)v.fuxuanBuffEnd=(v.lc.finished||0)+p[5];
+      this.statsDirty=true;
+      this.row(f,'回天 · 全队增伤 '+Math.round(100*p[4])+'%，持续 '+p[5]+' 回合',0,'buff','刷新持续时间，不叠层');
+      this.check();
+    }
+    fuxuanRevive(){
+      const f=this.fuxuan;
+      if(!f||f.cfg.eid<2||f.savedTeam||!this.lethalTargets.size)return;
+      for(const v of this.lethalTargets){
+        if(v.hpFraction>0||v.side!=='Front')continue;
+        f.savedTeam=true;
+        v.hpFraction=this.rank(f,2,0);
+        this.row(f,'柔兆 · 阻止致命伤害 → '+v.name,0,'revive','同一行动内生效一次');
+        if(this.record)this.logs.at(-1).changes=[[v.name,'当前生命',0,v.panel.hp*v.hpFraction]];
+        this.lethalTargets.delete(v);
+      }
+    }
+    fuxuanUltimate(f,s){
+      const p=s.params,hp=f.panel.hp;
+      const lost=Math.min(f.teamLoss,hp*this.rank(f,6,1)),extra=lost*this.rank(f,6,0);
+      this.targets('all',()=>this.hit(f,'ult',()=>this.damageBase([['生命倍率与累计损失合计',hp*p[0]+extra]]),s.name,{
+        origin:hp+' × '+p[0]+' + min('+f.teamLoss+', '+hp+' × '+this.rank(f,6,1)+') × '+this.rank(f,6,0)
+      }));
+      f.rescues=Math.min(this.p(f,'SkillPC02',3),f.rescues+p[1]);
+      this.row(f,'天律大衍 · 回天 '+f.rescues+' 点',0,'state',s.name);
+      // Any HP lost from the ensuing heals belongs to the NEXT ultimate.
+      f.teamLoss=0;
+      for(const v of this.u.filter(v=>v.side==='Front'))this.fuxuanHeal(v,hp*p[3]+p[4],s.name);
+    }
+    hyacineLoss(u){
+      const pet=this.ica,h=this.hyacine;
+      if(!pet||u.side!=='Front')return;
+      if(h.cfg.eid>=2){u.rainSpeedUntil=(u.lc.finished||0)+this.rank(h,2,1);this.statsDirty=true;}
+      if(pet.busy==='rainbow')return;
+      if(h.petHere&&!pet.busy)pet.marked.add(u);
+      if(pet.charges>0&&u.hpFraction<=this.p(h,'SkillPC01',2)+1e-9&&!h.frozenTurns)this.cast(h,'初霁的虹彩',true);
+    }
+    hyacineHeal(target,base,label){
+      const h=this.hyacine,pet=this.ica,p=h.modes.SkillP01.params;
+      const rate=1+(h.stat.HealRatioBase||0)+this.p(h,'SkillPC02',4);
+      const boost=Math.max(0,1+h.panel.healAmp);
+      const amount=base*rate*boost,old=pet.total;
+      if(h.petHere){pet.layers=Math.min(p[4],pet.layers+1);pet.duration=p[3];}
+      // Ren's OnBeforeBeingHeal subtracts Task_HealValue before the
+      // summoner/servant OnAfterDealHeal counter is sampled.
+      if(target!==this.blade)pet.total+=amount;
+      if(target)this.heal(h,target,amount);
+      else pet.life=Math.min(1,pet.life+amount/Math.max(1,h.panel.hp*p[0]));
+      if(this.record){
+        const name=target?.name||'小伊卡';
+        this.row(h,label+' → '+name+' · 治疗 '+Math.round(amount),0,'heal','风堇与小伊卡');
+        Object.assign(this.logs.at(-1),{changes:[['小伊卡','累计治疗',old,pet.total]],ops:[
+          [name,'治疗量','基础治疗 × 提供治疗倍率 × 币战治疗增幅',base+' × '+rate+' × '+boost,amount],
+          ['小伊卡','累计治疗',target===this.blade?'刃治疗转耗血后原治疗归零':'OnAfterDealHeal · 含溢出',old+' + '+(pet.total-old),pet.total]
+        ]});
+      }
+    }
+    hyacineSettle(){
+      const pet=this.ica,h=this.hyacine;
+      if(!pet?.marked.size||pet.busy||!h.petHere)return;
+      const p=pet.talent.params,hp=h.panel.hp;
+      // One LoseHpFlag per affected target. Clear the flags as a batch:
+      // converted healing cannot start another copy of this same callback.
+      const marked=[...pet.marked];pet.marked.clear();
+      pet.busy=true;
+      const before=pet.life;pet.life=Math.max(.001,pet.life-p[0]);
+      this.row(h,'小伊卡 · 扣血并治疗 '+marked.length+' 名损血前台',0,'heal',pet.talent.name);
+      if(this.record)this.logs.at(-1).changes=[['小伊卡','生命占比',before,pet.life]];
+      try{
+        for(const v of marked)this.hyacineHeal(v,hp*p[1]+p[2],'小伊卡 · 损血治疗');
+        for(const v of this.u.filter(x=>x.side==='Front'))this.hyacineHeal(v,hp*p[3]+p[4],'小伊卡 · 群体治疗');
+      }finally{pet.busy=false;}
+    }
+    hyacineSkill(h,s,ult){
+      const pet=this.ica,p=s.params;
+      if(!h.petHere){h.petHere=true;LC.summon(this,h);this.statsDirty=true;}
+      for(const v of this.u.filter(x=>x.side==='Front')){
+        this.hyacineHeal(v,h.panel.hp*p[0]+p[1],s.name);
+        if(v.frozenTurns>0){v.frozenTurns=0;this.row(h,s.name+' · 解除冻结',0,'state',v.name);}
+        else if(v.burns?.length){v.burns=[];this.row(h,s.name+' · 解除灼烧',0,'state',v.name);}
+      }
+      this.hyacineHeal(null,h.panel.hp*p[2]+p[3],s.name);
+      if(ult){
+        const a=h.modes.SkillPC01.params;
+        pet.charges=Math.min(a[3],pet.charges+a[0]);
+        this.row(h,'暖阳之虹 · 剩余 '+pet.charges+' 点',0,'state',s.name);
+      }else LC.energy(h,this.p(h,'Skill03',4));
+      this.cast(h,'召唤物行动');
+    }
+    icaAttack(h){
+      const pet=this.ica,s=h.modes.Skill01,a=h.modes.SkillP01.params,stored=pet.total;
+      const clear=this.rank(h,6,0)||s.params[1];
+      pet.total=stored*(1-clear);
+      const bonus=pet.layers*a[2];
+      this.targets('all',()=>this.hit(h,'servant',()=>this.damageBase([
+        ['风堇与小伊卡累计治疗',stored],['忆灵技倍率',s.params[0]]
+      ]),'小伊卡 · '+s.name,{bonus,origin:'结算前累计治疗 × 忆灵技倍率，天赋增伤 '+pet.layers+' × '+a[2]}));
+      this.row(h,'小伊卡 · 保留累计治疗 '+Math.round(pet.total),0,'state',s.name);
+      if(this.record)this.logs.at(-1).ops=[['小伊卡','累计治疗','结算后保留',stored+' × (1 − '+clear+')',pet.total]];
+      if(--pet.duration<=0)pet.layers=0;
+      LC.energy(h,s.sp);
+    }
+    bladeOver(u){
+      const p=u.modes.SkillPC01.params;
+      return Math.max(0,Math.floor((u.panel.hp-p[4])/p[5]));
+    }
+    bladeTaken(u){
+      return u===this.blade&&u?.side==="Front"?this.bladeOver(u)*this.p(u,'SkillPC01',7):0;
+    }
+    bladeInjured(u,amount,token=this.bladeActionToken){
+      if(u!==this.blade || u.side!=="Front" || !(amount>0))return;
+      // 4.7 OnStart explicitly sets MWRen_Qi_MaxLayer (43378444) to
+      // 4 or 5. SkillP01[0] is not the layer limit in this mode.
+      const hp=u.panel.hp,prior=u.bladeLoss,cap=u.cfg.eid>=6?4:5;
+      u.bladeLoss+=amount;
+      if(!token?.bladeCharged){
+        if(token)token.bladeCharged=true;
+        u.bladeCharge=Math.min(cap,u.bladeCharge+1);
+      }
+      if(u.cfg.eid>=4 && u.hpFraction<=.5+1e-10 && u.hpFraction+amount/hp>.5+1e-10){
+        u.bladeGrowth=Math.min(this.rank(u,4,1),(u.bladeGrowth||0)+1);
+        this.statsDirty=true;
+      }
+      if(this.record){
+        this.row(u,'倏忽恩赐 · 充能 '+u.bladeCharge+'/'+cap,0,'state','每次行动最多充能一次');
+        Object.assign(this.logs.at(-1),{changes:[[u.name,'累计损血',prior,u.bladeLoss]],ops:[
+          [u.name,'累计损血','OnHPChange · 仅计实际损失',prior+' + '+amount,u.bladeLoss],
+          [u.name,'技能可用损血','当前值与本管上限取较小值','min('+u.bladeLoss+', '+hp+' × '+this.p(u,'Skill03',6)+')',Math.min(u.bladeLoss,hp*this.p(u,'Skill03',6))]
+        ]});
+      }
+    }
+    flushBlade(){
+      const u=this.blade;
+      if(u?.side!=='Front' || !u.panel || this.applyingTechniques)return;
+      const p=u.modes.SkillPC01.params;
+      if(u.hpFraction<=.0101){
+        const old=u.panel.hp*u.hpFraction;
+        u.hpFraction=p[1];u.rebirth=(u.rebirth||0)+1;
+        this.statsDirty=true;
+        const free=u.bladeFree>0;
+        if(free)u.bladeFree--;
+        this.row(u,'此身未尽 · 生命重置，增伤 '+u.rebirth+' 层',0,'revive',free?'免费追击 · 剩余 '+u.bladeFree+' 次':'免费追击次数已用尽');
+        if(this.record)Object.assign(this.logs.at(-1),{changes:[[u.name,'当前生命',old,u.panel.hp*p[1]]],ops:[
+          [u.name,'当前生命','LockHP 1% · SetHP，不扣行动值',u.panel.hp+' × '+p[1],u.panel.hp*p[1]],
+          [u.name,'增伤','ReviveBuff · 按层数叠加',u.rebirth+' × '+p[2],u.rebirth*p[2]]
+        ]});
+        if(free)this.cast(u,'此身未尽追击');
+      }
+      if(u.bladeCharge>=(u.cfg.eid>=6?4:5) && !u.frozenTurns)this.cast(u,'天赋追击',true);
+    }
+    bladeConvert(u,amount,type,source){
+      if(!(amount>0))return;
+      const p=u.modes.SkillPC01.params,levels=this.bladeOver(u);
+      const rate=p[0]+levels*p[6],limit=p[8]*u.panel.hp,loss=Math.min(amount*rate,limit);
+      const consumed=this.consumeHP(u,loss/u.panel.hp,u);
+      this.row(u,'此身未尽 · '+type+'转为耗血 '+Math.round(consumed),0,'state',source?.name||type);
+      if(this.record)this.logs.at(-1).ops=[
+        [u.name,'转化率','每超过 '+p[5]+' 生命增加 '+p[6],p[0]+' + '+levels+' × '+p[6],rate],
+        [u.name,'转化上限','单次消耗上限',u.panel.hp+' × '+p[8],limit],
+        [u.name,'应消耗','取较小值，另受锁血限制','min('+amount+' × '+rate+', '+limit+')',loss],
+        [u.name,'实际消耗','保留至少 1% 生命','min('+loss+', '+Math.max(0,consumed+u.panel.hp*(u.hpFraction-.01))+')',consumed]
+      ];
+    }
+    bladeAction(u,s,kind,tag){
+      const p=s.params,passive=u.modes.SkillP01,pc=u.modes.SkillPC01;
+      const roster=this.enemies?.filter(e=>e.hp>0);
+      const consume=ratio=>this.consumeHP(u,ratio,u);
+      if(kind==='skill'){
+        consume(p[0]);
+        u.hellUntil=u.turns+p[1];
+        this.statsDirty=true;
+        this.flushBlade();
+        // TurnInsertAction: the empowered basic is an action within this turn.
+        this.cast(u,'地狱变续招');
+        return false;
+      }
+      if(kind==='follow'){
+        const free=tag==='此身未尽追击';
+        // 999046385 × 644848458 in the free branch. Its 10% cost precedes the
+        // hits. The ordinary branch removes Qi and pays the cost AFTER them.
+        if(free)consume(passive.params[2]);
+        const label=free?'此身未尽 · 倏忽恩赐':passive.name;
+        for(const split of [.33,.33,.34]){
+          this.targets('all',()=>this.hit(u,kind,()=>this.damageBase([
+            ['生命上限',u.panel.hp],['倏忽恩赐倍率',passive.params[1]],['此身未尽倍率',free?pc.params[3]:1],['分段',split]
+          ]),label,{origin:free?'4.7 Passive1Atk02_Ability_Free · SkillPC01[3] × SkillP01[1]':'4.7 Passive1Atk02_Ability_Normal · SkillP01[1]'}),roster);
+        }
+        this.targets('all',()=>this.toughness(u,passive.stance[1],kind),roster);
+        if(!free){u.bladeCharge=0;consume(passive.params[2]);}
+        LC.energy(u,passive.sp);
+        return true;
+      }
+      if(s.key==='Skill01'){
+        LC.energy(u,s.sp);
+        return this.simple(u,s,kind);
+      }
+      const ult=kind==='ult';
+      consume(ult?p[7]:p[0]);
+      if(this.statsDirty)this.panels();
+      const hp=u.panel.hp,limit=hp*this.p(u,'Skill03',6),lost=Math.min(limit,u.bladeLoss);
+      const rank=this.rank(u,1,0),rate=ult?p[0]:p[1],lossRate=ult?p[4]:0;
+      const deal=(main,split)=>{
+        const baseRate=main?rate:p[2],lostRate=main?lossRate:ult?p[5]:0,e1=main?rank:0;
+        const total=hp*baseRate+lost*(lostRate+e1);
+        const expression=hp+' × '+baseRate+' + min('+u.bladeLoss+', '+limit+') × ('+lostRate+' + '+e1+')';
+        this.hit(u,kind,()=>this.damageBase([['生命与累计损血合计',total],['分段',split]]),s.name+(main?'':' · 相邻'),
+          {origin:(main?'主目标':'相邻目标')+'，生命 × 技能倍率 + 封顶损血 ×（损血倍率 + 一魂倍率） = '+expression});
+      };
+      if(!ult)deal(true,.5);
+      deal(true,ult?1:.5);
+      if(this.enemies)this.targets('adjacent',()=>deal(false,1),roster);
+      this.toughness(u,s.stance[0],kind);
+      if(this.enemies)this.targets('adjacent',()=>this.toughness(u,s.stance[2],kind),roster);
+      if(ult){
+        // The season-specific Skill03_Phase02 writes both lost-HP counters to zero.
+        u.bladeLoss=0;
+      }else LC.energy(u,s.sp);
+      return true;
+    }
+    armorCharge(u,token=this.bladeActionToken){
+      const armor=this.list(u,'040602'),longevous=this.set(u,113);
+      if(!armor.length&&!longevous)return;
+      if(token && u.lastArmorAction===token)return;
+      if(token)u.lastArmorAction=token;
+      const ops=[];
+      if(armor.length){
+        const step=sum(armor,g=>g.params[2]);
+        u.armorStacks=(u.armorStacks||0)+1;
+        ops.push([u.name,'前后台强度增幅','同一行动最多叠一层，逐件相加',u.armorStacks+' × ('+armor.map(g=>g.params[2]).join(' + ')+')',u.armorStacks*step]);
+      }
+      if(longevous){
+        const [crit,life,cap]=this.db.sets[113].rules[1].params,now=u.lc.finished||0;
+        u.longevousLayers=Math.min(cap,1+(now<(u.longevousEnd||0)?u.longevousLayers:0));
+        u.longevousEnd=now+life;
+        ops.push([u.name,'暴击率','宝命长存的莳者 · '+life+' 回合',u.longevousLayers+' × '+crit,u.longevousLayers*crit]);
+      }
+      this.statsDirty=true;
+      if(this.record){
+        this.row(u,[armor.length?'幻造巨铠 '+u.armorStacks+' 层':'',longevous?'宝命 '+u.longevousLayers+' 层':''].filter(Boolean).join(' · '),0,'state','受击 / 消耗生命');
+        this.logs.at(-1).ops=ops;
+      }
+    }
+    relicParty(key,life,source,label){
+      for(const v of this.u)v[key]=(v.lc.finished||0)+life;
+      this.statsDirty=true;
+      if(this.record)this.row(source,label+' · 全队生效 '+life+' 回合',0,'state','同名效果刷新');
+    }
+    gearProtection(source,u){
+      if(!source)return;
+      const chips=this.list(source,'0506');
+      if(!chips.length)return;
+      const buffs=u.painChips??=new Map();
+      for(const [i,g] of chips.entries()){
+        const rate=g.params[3],life=g.params[4];
+        buffs.set(source.id+'/'+i,{rate,end:(u.lc.finished||0)+life});
+        this.statsDirty=true;
+        if(this.record){
+          this.row(source,g.name+' · '+u.name+' 减伤 '+Math.round(rate*100)+'%',0,'state','治疗或护盾 · 持续 '+life+' 回合');
+          this.logs.at(-1).ops=[[u.name,'减伤','同一来源刷新持续时间',String(rate),rate]];
+        }
+      }
+    }
+    gearHeat(u){
+      for(const v of this.heatSources){
+        const g=this.list(v,'0508')[0],hp=v.panel.hp,boost=Math.max(0,1+(v.stat.HealRatioBase||0))*Math.max(0,1+v.panel.healAmp);
+        const amount=hp*g.params[2]*boost,old=u.hpFraction*u.panel.hp;
+        this.heal(v,u,amount);
+        if(this.record){
+          this.row(v,g.name+' · '+u.name+' 行动',0,'heal','技能开始');
+          Object.assign(this.logs.at(-1),{changes:[[u.name,'当前生命',old,u.hpFraction*u.panel.hp]],ops:[
+            [u.name,'治疗量','装备者生命上限 × 装备倍率 × 治疗修正',hp+' × '+g.params[2]+' × '+boost,amount]
+          ]});
+        }
+      }
+    }
     consumeHP(u,fraction,actor){
       const current=u.hpFraction??1, hp=u.panel.hp;
-      const loss=Math.max(0,Math.min(fraction,current-1/Math.max(1,hp)));
+      const floor=u===this.blade&&u.side==='Front' ? .01 : 1/Math.max(1,hp);
+      const loss=Math.max(0,Math.min(fraction,current-floor));
       u.hpFraction=current-loss;
       if(loss>0){
         LC.lostHP(this,u,actor);this.statsDirty=true;
+        this.armorCharge(u);
+        this.bladeInjured(u,loss*hp);
+        if(this.fuxuan?.cfg.eid>=6&&u.side==='Front')this.fuxuan.teamLoss+=loss*hp;
+        if(this.ica)this.hyacineLoss(u);
         if(this.iceBlade && (this.iceBlade.side==="Front" || u.side==="Front"))
           this.iceBlade.moonlight=Math.min(this.p(this.iceBlade,"SkillP01",3),this.iceBlade.moonlight+1);
       }
+      this.recoverLight(u);
       return loss*hp;
     }
     heal(source,u,amount){
+      this.gearProtection?.(source,u);
+      if(u===this.blade && u.side==='Front'){
+        this.bladeConvert(u,amount,'治疗',source);
+        return;
+      }
+      if(source && source!==u && amount>0 && this.set(source,125) && source.rainTurn!==this.turnSerial){
+        source.rainTurn=this.turnSerial;
+        const p=this.db.sets[125].rules[1].params;
+        source.rainEnd=(source.lc.finished||0)+p[2];
+        this.relicParty('rainPartyEnd',p[2],source,'甘霖');
+      }
+      if(this.ica && source!==this.hyacine && this.levels[200602]){
+        this.ica.total+=amount*this.summonPower()*this.p(this.hyacine,'SkillPC03',0);
+      }
       u.hpFraction=Math.min(1,(u.hpFraction??1)+amount/Math.max(1,u.panel.hp));
       LC.healed(source,u);this.statsDirty=true;
       this.flowerRefresh(source,u);
@@ -959,6 +1431,12 @@ const Simulator = (() => {
       for(const v of this.u)v.flowerBuffUntil=v.turns+flower.r.trial.talents.Point06.params[3];
     }
     shieldAlly(source,u,amount){
+      this.gearProtection?.(source,u);
+      if(this.enemies)amount*=1+(source.panel.shieldAmp||0);
+      if(u===this.blade && u.side==='Front'){
+        this.bladeConvert(u,amount,'护盾',source);
+        return;
+      }
       u.shield=Math.max(u.shield,amount);LC.shielded(source);this.flowerRefresh(source,u);this.statsDirty=true;
     }
     enterMoon(u){
@@ -968,9 +1446,22 @@ const Simulator = (() => {
       for(const v of this.u)v.moonBuffUntil=v.turns+pc[3];
     }
     setStatus(owner,key,life){
+      this.statusVersion=(this.statusVersion||0)+1;
       this.statsDirty=true;
       this.debuff.set(key,life);if(owner)this.statusOwners.set(key,owner.id);
       if(owner?.coneId===23047)LC.soul(this,owner);
+      this.deconstruct(owner);
+    }
+    deconstruct(u){
+      const l=u && this.lights?.get(u.id);
+      if(l?.id===100307){this.deconstruction=l.params[0];this.debuff.set('解构',Infinity);}
+    }
+    recoverLight(u){
+      const l=this.lights?.get(u.id);
+      if(l?.id!==130501 || (u.hpFraction??1)>=l.params[0] || (u.lightRevives||0)>=l.params[2])return;
+      u.lightRevives=(u.lightRevives||0)+1;this.heal(u,u,u.panel.hp);
+      if(u.modes.Skill03||u.modes.Skill32)this.cast(u,'终结技',true);
+      this.cast(u,'光环额外回合');this.row(u,'仰卧起坐 · 第 '+u.lightRevives+' 次');
     }
     find(aid) {
       return this.u.find(u=>u.aid===aid && u.empowered);
@@ -1002,14 +1493,22 @@ const Simulator = (() => {
       if (!Number.isFinite(value)) throw Error(u.name+" · "+u.cfg.star+" 星 · "+(u.side==="Front"?"前台":"后台")+"缺少入画奇航 "+key+" 参数 "+(i+1));
       return value;
     }
-    chance(source, prob) {
+    chance(source, prob, status) {
+      const resist=this.target?.m.immunities;
+      if(status && resist){
+        const control=['STAT_CTRL_Frozen','STAT_Confine','STAT_Entangle'].includes(status);
+        if(control && this.target && E.property(this.target,'ControlResistanceBase')>=1)return false;
+        prob*=1-(resist[status]??(control?resist.STAT_CTRL:0)??0);
+      }
       if (this.o.hitMode === "success") return prob > 0;
       this.rng = (Math.imul(1664525, this.rng) + 1013904223) >>> 0;
-      return this.rng / 4294967296 < cap(prob * (1 + (source?.panel.ehr || 0)) * (1 - this.o.effectRes), 0, 1);
+      const res=cap(this.o.effectRes+(this.target?E.property(this.target,'StatusResistanceBase'):0),0,1);
+      return this.rng / 4294967296 < cap(prob * (1 + (source?.panel.ehr || 0)) * (1 - res), 0, 1);
     }
     panels() {
       this.statsDirty=false;
       const team = { ...this.db.scenario.levels[this.o.teamLevel].stats };
+      add(team,this.layoutStats);
       add(team,this.gardenTeam);
       if(this.navigator){
         const h=this.navigator;
@@ -1046,12 +1545,13 @@ const Simulator = (() => {
       if(this.ranger) add(team,{CriticalDamageBase:this.p(this.ranger,"SkillPC01",4)});
       if(this.forge?.side==="Back") add(team,{AllDamageTypeAddedRatio:this.p(this.forge,"SkillP01",2)});
       if(this.tribbie && this.tribbie.turns<(this.tribbie.oracleUntil||0))
-        add(team,{AllDamageTypePenetrate:this.p(this.tribbie,"Skill02",0),ExtraLuckDamage:this.p(this.tribbie,"Skill02",2)});
+        add(team,{AllDamageTypePenetrate:this.p(this.tribbie,"Skill02",0),ExtraLuckDamage:this.p(this.tribbie,"Skill02",2)+Support.height(this)*this.p(this.tribbie,"Skill02",3)});
       if (this.gui) add(team, { AttackAddedRatio: this.p(this.gui, "SkillPC01", 4) });
       if (this.nat?.side === "Back") add(team, { AttackAddedRatio: this.p(this.nat, "SkillP01", 7) });
       if (this.luo)
         add(team, { AllDamageTypeAddedRatio: this.p(this.luo, "SkillP01", this.luo.side === "Back" ? 4 : 2) });
       if (this.hyacine) {
+        if(this.levels[200602])add(team,{ExtraAllDamageTypeAddedRatio1:this.summonPower()*this.p(this.hyacine,"SkillPC03",1)});
         add(team, { ExtraSpeedAddedRatio1: this.p(this.hyacine, "SkillPC02", 0) });
         if (this.hyacine.side === "Back")
           add(team, {
@@ -1062,7 +1562,7 @@ const Simulator = (() => {
       if (this.fuxuan)
         add(team, {
           CriticalChanceBase: this.p(this.fuxuan, "SkillPC01", 6),
-          AllDamageTypeAddedRatio: this.p(this.fuxuan, "SkillPC01", 4),
+          AllDamageTypeAddedRatio: this.p(this.fuxuan, "SkillPC01", 4)+Support.height(this)*this.p(this.fuxuan,'SkillPC01',5),
         });
       if (this.preservation) add(team, { ExtraLuckChance: this.p(this.preservation, "SkillPC01", 1) });
       if (this.find(1408)?.side === "Back")
@@ -1091,6 +1591,7 @@ const Simulator = (() => {
       const emblemScale = this.dream && this.dancers.includes(this.dahlia) ? 1 + this.dream[10] : 1;
       for (const u of this.u) {
         const st = add({}, u.effective);
+        for(const effect of u.mazeBuffs||[])if((u.lc.finished||0)<effect.end)add(st,{[effect.stat]:effect.value});
         if (u.emblem) add(st, {
           ExtraFrontPowerAddedRatio1: this.dream[13] * emblemScale,
           ExtraBackPowerAddedRatio1: this.dream[13] * emblemScale,
@@ -1129,6 +1630,8 @@ const Simulator = (() => {
         if(this.garden[508] && u.aid===1402)add(st,{ExtraSpeedAddedRatio1:this.garden[508][1]});
         if(this.garden[510] && u.aid===1405)add(st,{ExtraSkillDamageAddedRatio1:this.garden[510][1]});
         if(this.levels[100802])add(st,{ExtraAllDamageTypeAddedRatio1:this.scriptTeam+(this.scriptOwners[u.id]||0)});
+        if(this.sparkle)Support.stats(this,u,add,st);
+        if(this.concerto&&u===this.robin)st.ControlResistanceBase=1;
         if((u.lc.finished||0)<(u.sparkleCdEnd||0))add(st,{CriticalDamageBase:u.sparkleCd});
         if((u.lc.finished||0)<(u.sundayDmgEnd||0))add(st,{AllDamageTypeAddedRatio:u.sundayDmg});
         if(this.blessed && this.blessed.caster.turns<this.blessed.until){
@@ -1156,9 +1659,14 @@ const Simulator = (() => {
         if(u===this.embers && u.side==="Front") add(st,{ExtraAllDamageTypeAddedRatio3:u.history*this.levels[300202].params[2],ExtraSpeedAddedRatio1:u.history*this.levels[300202].params[3]});
         add(st,this.staticPassives.self[u.id]);
         if(u===this.xueyi)add(st,{BreakDamageAddedRatioBase:this.p(u,"SkillP01",4)});
-        if(u===this.tribbie && u.side==="Back")add(st,{AllDamageTypeAddedRatio:this.p(u,"SkillP01",2)*Math.min(this.p(u,"SkillP01",3),u.follow)});
+        if(u===this.tribbie && u.turns<(u.tribbieEnd||0))add(st,{AllDamageTypeAddedRatio:(u.side==="Back"?this.p(u,"SkillP01",2):u.r.trial.talents.Point06.params[0])*u.tribbieStacks});
         if(this.welt?.side==="Back" && u.turns<(u.weltUntil||0))
           add(st,{AllDamageTypeAddedRatio:(u.weltStacks||0)*this.p(this.welt,"SkillP01",3)});
+        if(u===this.blade && u.side==='Front'){
+          const hell=u.turns<u.hellUntil;
+          add(st,{AllDamageTypeAddedRatio:(hell?this.p(u,'Skill02',3):0)+(u.rebirth||0)*this.p(u,'SkillPC01',2),
+            CriticalChanceBase:hell?this.rank(u,2,0):0,HPAddedRatio:(u.bladeGrowth||0)*this.rank(u,4,0)});
+        }
         if(this.blade?.side==="Back") {
           const blade=this.blade;
           if(u===blade)add(st,{AllDamageTypeAddedRatio:this.p(blade,"SkillP01",0)});
@@ -1168,7 +1676,8 @@ const Simulator = (() => {
         if(u===this.feixiao && u.turns<(u.buffUntil||0)) add(st,{AllDamageTypeAddedRatio:this.p(u,"SkillP01",4)});
         if(u===this.tempered) add(st,{AllDamageTypeAddedRatio:this.p(this.forge,"SkillPC01",0)+this.gearCount*this.p(this.forge,"SkillPC01",1)});
         if(this.forge?.side==="Back" && u===this.forge) add(st,{CriticalChanceBase:this.p(u,"Skill03",1),CriticalDamageBase:this.p(u,"Skill03",2),AllDamageTypeAddedRatio:this.p(u,"SkillP01",4)});
-        if(this.yunli?.side==="Back" && u===this.yunli) add(st,{AttackAddedRatio:this.p(u,"SkillP01",4)});
+        if(this.yunli?.side==="Back" && u===this.yunli) add(st,{AttackAddedRatio:this.p(u,"SkillP01",4),
+          CriticalChanceBase:this.rank(u,6,0),AllDamageTypePenetrate:this.rank(u,6,1)});
         if(this.myd?.side==="Back") {
           const m=this.myd;
           if(u===m || u===this.u.find(v=>v.side==="Front")) add(st,{ExtraAllDamageTypeAddedRatio1:this.p(m,"SkillPC01",0)});
@@ -1200,6 +1709,15 @@ const Simulator = (() => {
         if (u === this.preservation)
           add(st, { ExtraLuckChance: this.p(u, "SkillPC01", 2), CriticalChanceBase: this.p(u, "SkillPC01", 3) });
         if (u === this.hyacine && u.side === "Back") add(st, { CriticalChanceBase: this.p(u, "SkillPC02", 3) });
+        if(this.fuxuan){
+          if(u.side==='Front')add(st,{AllDamageReduce:this.p(this.fuxuan,'SkillPC01',0)});
+          if((u.lc.finished||0)<(u.fuxuanBuffEnd||0))add(st,{AllDamageTypeAddedRatio:this.p(this.fuxuan,'SkillPC02',4)});
+        }
+        if(this.ica && u.side==='Front'){
+          const h=this.hyacine;
+          add(st,{HPAddedRatio:this.rank(h,1,0),AllDamageTypePenetrate:h.petHere?this.rank(h,6,1):0});
+          if((u.lc.finished||0)<(u.rainSpeedUntil||0))add(st,{SpeedAddedRatio:this.rank(h,2,0)});
+        }
         if (u === this.night && u.side === "Back") add(st, { CriticalChanceBase: this.p(u, "SkillP01", 6) });
         if (this.huohuo && u !== this.huohuo && u.turns < (u.hhUntil || 0))
           add(st, { AttackAddedRatio: this.p(this.huohuo, "Skill03", 1) });
@@ -1215,7 +1733,7 @@ const Simulator = (() => {
         if (cone === 24000) add(st, { AttackAddedRatio: cp[0] * Math.min(u.attacks, cp[1]) });
         if (this.set(u, 134) && u.turns - (u.lastBasic ?? -100) < 2) add(st, { AttackAddedRatio: 0.2 });
         if (this.set(u, 124)) {
-          const speed = sheet(u.r).speed + u.speedDelta;
+          const speed = sheet(u.r,u.effective,u.base).speed;
           add(st, { CriticalChanceBase: speed < 95 ? 0.32 : speed < 110 ? 0.2 : 0 });
         }
         if (u === this.u.find((a) => a.side === "Front"))
@@ -1227,6 +1745,16 @@ const Simulator = (() => {
         const att = u.r.att.find((x) => x.e === u.cfg.eid && x.s === u.cfg.star);
         if (att) add(st, att.stats);
         for (const id of u.traits) if (this.levels[id]) add(st, this.levels[id].member);
+        if((u.lc.finished||0)<(u.longevousEnd||0))add(st,{CriticalChanceBase:u.longevousLayers*this.db.sets[113].rules[1].params[0]});
+        if((u.lc.finished||0)<(u.emblemEnd||0))add(st,{AllDamageTypeAddedRatio:u.emblemBonus});
+        const finished=u.lc.finished||0;
+        if(this.set(u,106,2))add(st,{AllDamageReduce:this.db.sets[106].rules[0].params[0]});
+        if(finished<(u.messengerEnd||0))add(st,{SpeedAddedRatio:this.db.sets[114].rules[1].params[0]});
+        if(finished<(u.dukeEnd||0))add(st,{AttackAddedRatio:u.dukeStacks*this.db.sets[115].rules[1].params[0]});
+        if(finished<(u.rainEnd||0))add(st,{SpeedAddedRatio:this.db.sets[125].rules[1].params[0]});
+        if(finished<(u.rainPartyEnd||0))add(st,{CriticalDamageBase:this.db.sets[125].rules[1].params[1]});
+        if(finished<(u.forgeSetEnd||0))add(st,{AllDamageTypeAddedRatio:this.db.sets[132].rules[1].params[2]});
+        for(const v of u.painChips?.values()||[])if((u.lc.finished||0)<v.end)add(st,{ExtraAllDamageReduce:v.rate});
         for (const g of u.gear) {
           add(st, g.stats);
           const a = g.params,
@@ -1289,6 +1817,8 @@ const Simulator = (() => {
         if (this.set(u, 314) && this.u.some((p) => p !== u && p.r.path === u.r.path))
           add(st, { CriticalChanceBase: 0.12 });
         LC.stats(this,u,st);
+        if(u.affixSpeedDelta)add(st,{ExtraSpeedAddedRatio1:u.affixSpeedDelta});
+        if(this.enemies && u.mods)for(const mod of u.mods.values())add(st,mod.props,mod.layers);
         const q = sheet(u.r, st, u.base);
 
         if (u === this.fly) q.speed += this.p(u, "Skill03", 2);
@@ -1297,6 +1827,14 @@ const Simulator = (() => {
           q.speed * (1 + (st.ExtraSpeedAddedRatio1 || 0)) * (1 + (st.ExtraSpeedAddedRatio2 || 0)) * u.backSpeed;
         u.convertSpeed=u.turns<(u.nativeHanyaEnd||0) || u.turns<(u.hanyaUntil||0) ? u.hanyaSpeed : 0;
         q.speed+=u.convertSpeed;
+        if(this.set(u,320)){
+          const p=this.db.sets[320].rules[0].params;
+          add(st,{HealRatioBase:q.speed>=p[2]?p[4]:q.speed>=p[1]?p[3]:0});
+        }
+        if(u===this.hyacine&&this.ica&&u.cfg.eid>=4){
+          const [step,rate,threshold]=u.ranks.find(e=>e.n===4).params;
+          q.cd+=Math.max(0,Math.floor((q.speed-u.convertSpeed-threshold)/step))*rate;
+        }
         const light=this.lights.get(u.id);
         if(light?.id===100401){
           const gain=Math.floor(q.speed/100+1e-10)*light.params[1];
@@ -1310,7 +1848,7 @@ const Simulator = (() => {
         q.front = u.star.front * (1 + (st.ExtraFrontPowerAddedRatio1 || 0));
         q.back = u.star.back * (1 + (st.ExtraBackPowerAddedRatio1 || 0));
         if(u===this.march) q.back+=u.history;
-        q.hp *= (1 + (st.ExtraHPAddedRatio2 || 0)) * (1 + (st.ExtraHPAddedRatio1 || 0));
+        q.hp *= (1 + (st.ExtraHPAddedRatio2 || 0)) * (1 + (st.ExtraHPAddedRatio1 || 0))*(1-(this.strategies.get(250801)?.[1]||0));
         if(u===this.myd && u.side==="Back")q.hp*=1+this.p(u,"SkillP01",3);
         q.atk *= 1 + (st.ExtraAttackAddedRatio1 || 0);
         let rawLuck=u.star.luck + (st.ExtraLuckChance || 0);
@@ -1331,8 +1869,24 @@ const Simulator = (() => {
         q.dotAmp = st.ExtraDOTDamageAddedRatio1 || 0;
         q.breakAmp = st.ExtraElementDamageAddedRatio1 || 0;
         q.reduction = st.ExtraAllDamageReduce || 0;
+        if(u!==this.blade && st.AllDamageReduce)
+          q.reduction=1-(1-q.reduction)*(1-st.AllDamageReduce);
+        if(u===this.blade && u.side==="Front"){
+          // AllDamageReduce_Convert: (1 - (1-A)(1-E)(1-C)) × 100 × SkillPC02[0].
+          const converted=1-(1-(st.AllDamageReduce||0))*(1-q.reduction)*(1-(st.ExtraAllDamageReduceConvert||0));
+          q.convertedReduce=converted;
+          q.bladeBonus=converted>0&&converted<1?converted*100*this.p(u,'SkillPC02',0):0;
+          if(converted>=1)u.notes.add('剑葬此身的合并减伤达到 100% 或以上。脚本要求在 0 与 1 之间才转增伤，运行时属性是否先钳制尚未核验。');
+          add(st,{AllDamageTypeAddedRatio:q.bladeBonus});
+          q.reduction=0;
+        }
         q.healAmp = st.ExtraHealAddedRatio || 0;
         q.shieldAmp = st.ExtraShieldAddedRatio || 0;
+        if(u===this.fuxuan){
+          const base=this.db.numeric.stars[u.id+'/'+u.cfg.star].values.ExtraShieldBase||0;
+          const p=u.modes.SkillPC03.params;
+          q.err+=Math.floor(base*(1+q.shieldAmp)/p[0]+1e-9)*p[1];
+        }
         q.breakEff = (st.StanceBreakAddedRatio || 0) + (this.field ? this.p(this.dahlia,"Skill02",this.dahlia.side==="Back"?1:2) : 0);
         q.elation = st.ElationDamageAddedRatioBase || 0;
         if (this.set(u, 318) && (this.petDist.has(u.id)||u.petHere)) q.cd += this.db.sets[318].rules[0].params[1];
@@ -1344,6 +1898,13 @@ const Simulator = (() => {
         u.panel = q;
         u.shared = 0;
         u.sharedSpeed=0;
+      }
+      if(this.fuxuan){
+        // HPConvert is a flat addition. The source reads MaxHP − HPConvert,
+        // so derive it once from this panel pass before applying it to all.
+        const f=this.fuxuan,p=f.modes.SkillPC01.params;
+        const grant=f.panel.hp*(p[2]+Support.height(this)*p[3]);
+        for(const v of this.u){v.panel.hp+=grant;v.stat.HPConvert=grant;}
       }
       const exchange=this.strategies.get(250901);
       const frontLead=this.u.find(u=>u.side==="Front"),backLead=this.u.find(u=>u.side==="Back");
@@ -1453,6 +2014,10 @@ const Simulator = (() => {
         q.shield = u.shield;
       }
       if(this.native.size)F.panels(this);
+      if(this.tribbie?.side==="Front"&&this.tribbie.turns<(this.tribbie.fieldUntil||0)){
+        const v=this.tribbie;
+        v.panel.hp+=v.r.trial.talents.Point07.params[0]*sum(this.u,x=>x.side==="Front"?x.panel.hp:0);
+      }
     }
     canAct(u) {
       if(u.inactive)return false;
@@ -1462,26 +2027,60 @@ const Simulator = (() => {
     actionSpeed(u) {
       return Math.max(.01,u.panel.speed*(u===this.embers && u.transformed?this.p(u,"Skill03",2):1));
     }
+    advancePet(u,rate,source){
+      if(!(rate>0))return;
+      const after=Math.max(0,(this.petDist.get(u.id)??10000)-10000*rate);
+      this.petDist.set(u.id,after);this.turnOrder.distance("pet/"+u.id,after,source);
+    }
     advance(u,rate,source,actor=null) {
       if(!this.canAct(u) || (actor && actor!==u && actor.turns<(actor.guestUntil||0))) return;
       const speed=this.actionSpeed(u), before=u.dist;
       u.dist=Math.max(0,before-10000*rate);
+      if(rate>0)this.turnOrder.distance(u,u.dist,source);
       const saved=(before-u.dist)/speed;
+      if(rate>0 && this.affixes?.has(4008)){
+        const delta=10000*this.affixes.get(4008)[0];
+        if(this.enemies){
+          const enemy=I.sample(this,this.enemies.filter(e=>e.hp>0 && E.eliteOrBoss(e.m)))[0];
+          if(enemy && delta>0)E.setDistance(this,enemy,Math.max(0,E.readState(this,enemy,'foeDist')-delta),'敌方联动拉条');
+        }else if(this.o.enemyType==='boss' && delta>0)E.setDistance(this,null,Math.max(0,this.foeDist-delta),'敌方联动拉条');
+      }
       u.savedAV+=saved;
+      const l=actor && this.lights?.get(actor.id);
+      if(rate>0 && l?.id===100413){u.advanceAmp=l.params[0];this.statsDirty=true;}
       this.row(u,source+" · 行动提前",0,"advance",actor?.name||source);
-      if(this.record)this.logs.at(-1).advance={rate,speed,before,after:u.dist,saved,from:this.t+before/speed,to:this.t+u.dist/speed};
+      if(this.record)this.logs.at(-1).advance={rate,speed,before,after:u.dist,saved,from:this.elapsed()+before/speed,to:this.elapsed()+u.dist/speed,zeroOrder:rate>0?this.turnOrder.zero.get(u)?.sequence:undefined};
+    }
+    elapsed(){return this.t+(this.penalty||0);}
+    enemySlow(){return LC.slow(this)+(this.debuff.has("失重")?this.p(this.welt,"SkillP01",2):0)+
+      (this.debuff.has("禁锢")?this.imprisonSlow||0:0)+(this.debuff.has("虚数减速")?this.p(this.welt,"Skill02",2):0);}
+    onEnemyHPLoss(u,lost=0){
+      if(this.fuxuan?.cfg.eid>=6&&u.side==='Front')this.fuxuan.teamLoss+=lost;
+      if(this.enemyDamageAction)this.bladeActionToken=this.enemyDamageAction;
+      LC.lostHP(this,u,null);if(this.ica)this.hyacineLoss(u);this.statsDirty=true;
     }
     snapshot() {
       this.panels();
       if(!this.record)return;
-      const z = { t: this.t, total: this.teamDmg, trait: this.sideDmg, strategy:this.strategyDmg, units: {} };
+      const z = { t: this.elapsed(), effectiveAV:this.t, total: this.teamDmg, trait: this.sideDmg, strategy:this.strategyDmg, sp:this.sp, units: {} };
+      if(this.enemies){
+        Object.assign(z,this.settlement);
+        z.teamShield=this.teamShield?.hp||0;
+        z.mainDamage=this.enemies[0]?.damageTaken||0;
+        z.otherDamage=Math.max(0,z.total-z.mainDamage);
+        z.koCount=this.koCount||0;z.tauntCount=this.tauntCount||0;z.counterCharge=this.counterCharge;
+        z.enemies=this.enemies.map(e=>({id:e.id,slot:e.slot,name:e.name,hp:e.hp,maxHP:e.maxHP,baseHP:e.baseHP,speed:e.speed,remainingHP:E.remainingHP(e),phase:e.phase,difficulty:e.difficulty,shield:E.readState(this,e,'shield'),dist:E.readState(this,e,'foeDist'),turns:e.count,foeTurns:e.turnStarts,damageTaken:e.damageTaken||0}));
+        for(const [i,e] of this.enemies.entries())Object.assign(z.enemies[i],{
+          ko:e.ko||0,liveSpeed:E.clock(this,e),locked:this.t<this.foeLockedUntil,atk:e.atk*(1+E.property(e,'AttackAddedRatio')),def:e.def*(1+E.property(e,'DefenceAddedRatio')),
+          stancesLeft:e.stancesLeft,damageFactor:E.mitigation(e,E.readState(this,e,'broken')).reduce((a,v)=>a*v[1],1-e.reduce)});
+      }
       if(this.cloud)z.cloudTurns=this.cloudTurns;
       for (const u of this.u)
         z.units[u.id] = {
-          ...u.panel, actionSpeed:this.canAct(u)?this.actionSpeed(u):0,
+          ...u.panel, currentHP:(u.hpFraction??1)*u.panel.hp, actionSpeed:this.canAct(u)?this.actionSpeed(u):0,
           distance:u.dist, waitAV:this.canAct(u)?u.dist/this.actionSpeed(u):null,
           turns:u.turns, savedAV:u.savedAV,
-          chargeRate: u.side==="Front" && specialResources.has(u.aid)?0:sum(this.list(u, "0308"), (g) => g.params[3]),
+          chargeRate: u.energyLocked || u.side==="Front" && specialResources.has(u.aid)?0:sum(this.list(u, "0308"), (g) => g.params[3]),
           energyCap: u===this.cyrene?this.p(u,"SkillP01",2):u===this.aeon?this.p(u,"SkillP01",10):u.maxSP,
           hitsTaken: u.hitsTaken,
           hitEnergy: u.hitEnergy,
@@ -1495,17 +2094,48 @@ const Simulator = (() => {
         const before=prior.units[u.id].actionSpeed,after=z.units[u.id].actionSpeed;
         if(before>0 && after>0 && Math.abs(before-after)>1e-8){
           const d=u.dist;this.row(u,"行走速度变化",0,"speed","本次事件结算后");
-          this.logs.at(-1).speedChange={before,after,distance:d,from:this.t+d/before,to:this.t+d/after,saved:d/before-d/after};
+          this.logs.at(-1).speedChange={before,after,distance:d,from:this.elapsed()+d/before,to:this.elapsed()+d/after,saved:d/before-d/after};
         }
       }
-      if (this.line.at(-1)?.t === this.t) this.line[this.line.length - 1] = z;
+      if (this.line.at(-1)?.t === z.t) this.line[this.line.length - 1] = z;
       else this.line.push(z);
     }
-    row(u, label, amount = 0, kind = "", trigger = "", neutralActor = "深红荆棘", sourceId=0) {
-      if(!this.record)return;
+    row(u, label, amount = 0, kind = "", trigger = "", neutralActor = "深红荆棘", sourceId=0, noRecord=false, nonlethal=false) {
+      const change=this.target && amount>0 ? E.taken(this,u,amount,kind,nonlethal):null;
+      const credited=change?.effective??amount;
+      if(amount>0){
+        // Every outgoing packet goes through the same HP/shield cap before crediting its owner or a recording skill.
+        this.teamDmg+=credited;
+        if(u)u.damage+=credited;
+        else if(kind==='strategy')this.strategyDmg+=credited;
+        else this.sideDmg+=credited;
+        if(change){
+          this.settlement.formulaDamage+=amount;
+          this.settlement.hpLoss+=change.hpLoss;
+          this.settlement.absorbed+=change.absorbed;
+          this.settlement.excess+=change.excess;
+          if(u?.traits.has(100102))this.shipStored=(this.shipStored||0)+credited;
+        }
+        if(kind!=='true' && credited>0){
+          if(change&&this.levels[200102]){
+            const ratio=this.levels[200102].params[1],prior=this.target.ko||0;
+            this.addKO(this.target,credited*ratio);
+            if(this.record&&this.target.ko>prior)(change.ops??=[]).push([this.target.name,'KO 值','本阶段非真实有效伤害',prior+' + '+credited+' × '+ratio,this.target.ko]);
+          }
+          this.pamStore+=credited;
+          if(kind!=='strategy')this.nonTrueDmg+=credited;
+          if(this.tribbie&&u&&u===this.coneActor&&kind!=="additional"&&kind!=="dot")this.tribbieRecorded+=credited;
+          if(this.native.has(1406))F.record(this,credited);
+          if(u && this.cyrene && this.levels[200602] && !noRecord)this.cyrene.recorded=(this.cyrene.recorded||0)+credited;
+          if(u && this.tune?.cfg.eid>=1 && this.musicians)this.tuneStore+=credited*this.rank(this.tune,1,2);
+        }
+      }
+      if(!this.record)return credited;
       if (this.logs.length >= 150000) throw Error("本次超过十五万条事件，请缩短行动值窗口。");
+      if(change?.phaseEnd)(this.phaseEvents??=[]).push({av:this.elapsed(),logIndex:this.logs.length,slot:this.target.slot,id:this.target.id,target:this.target.name,
+        phase:change.phase,action:this.actionName||trigger,actor:u?.name||neutralActor,label});
       this.logs.push({
-        av: this.t,
+        av: this.elapsed(), ...change,
         id: u?.id || sourceId,
         actor: u?.name || neutralActor,
         label,
@@ -1514,16 +2144,91 @@ const Simulator = (() => {
         trigger,
         power: u ? u.panel[u.side === "Front" ? "front" : "back"] : 0,
       });
+      return credited;
     }
     gearVulnerability() {
-      return (this.levels[100902]?.params[1]||0)+this.superFirewall + Math.max(this.firewall, this.debuff.has("脆弱") ? this.fragile || 0 : 0);
+      const fragile=Math.max(this.firewall,this.debuff.has("脆弱")?this.fragile||0:0,this.lightFragile||0,
+        this.debuff.has('打人就打脸')?this.strategies.get(251401)[1]:0);
+      const extra=(fragile||this.superFirewall)?sum(this.u,u=>this.lights.get(u.id)?.id===100205?u.r.cost*this.lights.get(u.id).params[1]:0):0;
+      return (this.levels[100902]?.params[1]||0)+this.superFirewall+fragile+extra;
     }
     frostDefenseDown() {
       return sum(this.frostEmblems, e => this.dot.has(e.key) ? e.reduction : 0);
     }
     damageBase(parts){return {parts,value:product(parts)};}
+    afterTraits(u,attacked){
+      const victims=[...(this.attackTargets||[])].filter(e=>e&&e.hp>0);
+      const ko=this.levels[200102]?.params;
+      if(ko&&u.traits.has(200102))for(const e of victims){
+        const previous=e.ko||0;
+        this.addKO(e,this.o.baseAttack*ko[0]);
+        if(this.record&&e.ko>previous){
+          this.row(u,'追击 · 额外 KO 值 → '+e.name,0,'state','本次攻击每名命中目标一次');
+          this.logs.at(-1).ops=[[e.name,'KO 值','追击成员额外积累',previous+' + '+this.o.baseAttack+' × '+ko[0],e.ko]];
+        }
+      }
+      const p=this.levels[200802]?.params;
+      if(!p || !u.traits.has(200802))return;
+      const king=u===this.counterKing;
+      if(king && this.counterCharge>=p[3] && (victims.length || !this.enemies&&attacked)){
+        const target=victims.sort((a,b)=>b.maxHP-a.maxHP||a.slot-b.slot)[0];
+        this.counterCharge-=p[3];
+        this.tauntCount=(this.tauntCount||0)+1;
+        if(target){
+          for(const e of this.enemies)if(e.hp>0)e.mods.set('反击 · 挑衅',{name:'反击 · 挑衅',layers:1,life:p[6],props:{AllDamageTypeTakenRatio:p[5]}});
+          E.setDistance(this,target,0,'反击王 · 挑衅');
+        }else{
+          this.tauntEnd=this.enemyTurns+p[6];
+          E.setDistance(this,null,0,'反击王 · 挑衅');
+        }
+        this.row(u,'反击王 · 挑衅 → '+(target?.name||'木桩'),0,'state','本次命中中生命上限最高者立即行动');
+        if(this.record)this.logs.at(-1).ops=[
+          [u.name,'挑衅消耗','攻击前已满额',this.counterCharge+p[3]+' − '+p[3],this.counterCharge],
+          ['敌方全体','受到伤害提高',p[6]+' 回合，同一效果刷新',String(p[5]),p[5]],
+          [target?.name||'木桩','行动距离','立即行动','重置为 0',0]];
+      }
+      const gain=king?p[2]:1,old=this.counterCharge;
+      this.counterCharge=Math.min(999,old+gain);
+      if(this.record){
+        this.row(u,'挑衅充能 '+this.counterCharge+'/'+p[3],0,'state','行动结束');
+        this.logs.at(-1).ops=[['反击','挑衅充能',king?'反击王':'反击队员',old+' + '+gain,this.counterCharge]];
+      }
+    }
+    addKO(e,value){
+      if(!e||e.hp<=0||!(value>0)||e.id===3012033)return;
+      if(e.koPhase!==e.phase){e.ko=0;e.koPhase=e.phase;}
+      e.ko+=value;
+    }
+    settleKO(){
+      const p=this.levels[200102]?.params;
+      if(!p||this.teamShield||!this.enemies||this.inKO)return;
+      this.inKO=true;
+      const before=this.target,processed=new Set();
+      try{
+        for(;;){
+          const e=this.enemies.find(x=>!processed.has(x)&&x.hp>0&&x.koPhase===x.phase&&x.ko>=x.hp&&
+            !(x.graceUsed&&x.graceSerial===this.turnSerial&&x.graceTime===this.t));
+          if(!e)break;
+          processed.add(e);E.bind(this,e);
+          const ko=e.ko,hp=e.hp,alive=this.enemies.filter(x=>x.hp>0),index=alive.indexOf(e);
+          this.row(null,'追击 · KO',hp,'true','KO 值达到当前生命','追击羁绊');
+          if(this.record)Object.assign(this.logs.at(-1),{formula:{factors:[['该阶段剩余生命',hp]],origin:'KO 值 '+ko+' ≥ '+hp+'，按当前生命结算固定伤害'},
+            ops:[[e.name,'KO 值','非真实有效伤害 × '+p[1]+' + 追击队员命中额外值',String(ko),ko]]});
+          if(e.hp>0)continue;
+          this.koCount=(this.koCount||0)+1;
+          for(const [ratio,targets,label] of [[p[2],[alive[index-1],alive[index+1]],'相邻'],[p[3],alive,'全体']]){
+            if(!ratio)continue;
+            for(const v of targets)if(v?.hp>0){
+              E.bind(this,v);
+              this.neutral(this.o.baseAttack*ratio,'追击 · KO '+label,'Quantum',e.name,false,'追击羁绊',[['关卡基础攻击',this.o.baseAttack],['KO 附加倍率',ratio]]);
+            }
+          }
+        }
+      }finally{E.bind(this,before);this.inKO=false;}
+    }
     hit(u, kind, getBasis, label, opts = {}) {
-      if(u.inactive)return;
+      if(u.inactive || this.target?.hp<=0)return;
+      if(this.attackTargets && u===this.coneActor && !["true","dot","super","break","additional"].includes(kind))this.attackTargets.add(this.target);
       const contactChanged=LC.contact(this,u,kind);
       if(contactChanged || this.statsDirty)this.panels();
       const basis=typeof getBasis==="function"?getBasis():getBasis;
@@ -1545,6 +2250,15 @@ const Simulator = (() => {
         const m=F.damage(this,u,kind);
         def+=m.def;vul+=m.vul;bonus+=m.bonus;cd+=m.cd;pen+=m.pen;
       }
+      pen+=this.dragonFieldPen||0;
+      if(u===this.counterKing)def+=this.counterIgnore;
+      if(!this.enemies&&this.enemyTurns<this.tauntEnd)vul+=this.levels[200802].params[5];
+      if(u===this.tribbie&&kind==="follow")bonus+=this.rank(u,6,0);
+      const supportMods=this.sparkle||this.tribbie?Support.targetStats(this,u):null;
+      if(supportMods){def+=supportMods.def;vul+=supportMods.halo+supportMods.riddle;}
+      if(this.stitched)vul+=this.rank(this.stitched,1,0);
+      if(this.night?.petCritEnd>this.night?.turns && (kind==="servant" || this.coneActor===u && u.lc.pet && u.r.path==="Memory"))
+        cd+=this.night.petCritBonus||0;
       const cone = u.coneId,
         cp = u.coneParams,
         negative = this.dot.size + this.debuff.size + (this.swan ? 1 : 0);
@@ -1581,7 +2295,10 @@ const Simulator = (() => {
       if(u===this.drinker && this.weak.has("Imaginary"))cd+=u.r.trial.talents.Point08.params[0];
       if(this.tune && this.musicians)vul+=this.tunePetParams()[1+this.musicians];
       if(this.fever)def+=(this.p(this.tune,"SkillP01",7)+this.atmosphere*this.p(this.tune,"SkillP01",8))*this.tuneShare(u);
-      if(this.concerto && kind==="follow")cd+=this.robin.r.trial.talents.Point07.params[0];
+      const followHit=kind==="follow"||opts.counter;
+      if(this.set(u,132) && LC.defDown(this))cd+=this.db.sets[132].rules[1].params[0];
+      if(this.concerto && followHit)cd+=this.robin.r.trial.talents.Point07.params[0];
+      if(u===this.blade&&u.side==='Front'&&kind==='follow')bonus+=u.r.trial.talents.Point08.params[0];
       if(u===this.iceBlade){
         if(u.side==="Back")def+=this.p(u,"SkillP01",9);
         if(u.cfg.eid>=6)pen+=this.rank(u,6,1);
@@ -1597,7 +2314,7 @@ const Simulator = (() => {
       if (u===this.boothill && u.duel) vul+=this.p(u,"Skill02",0);
       if (this.ranger) {
         def+=this.p(this.ranger,"Skill02",3);
-        if (kind==="follow") cd+=this.p(this.ranger,"SkillPC01",1);
+        if (followHit) cd+=this.p(this.ranger,"SkillPC01",1);
         if (u===this.ranger && kind==="follow") bonus+=this.p(u,"SkillPC01",0)+this.rangerGreed*this.p(u,"SkillPC01",3);
         if (this.ranger.cfg.eid>=1) vul+=this.ranger.ranks[0]?.params[0]||0;
         if(this.ranger.cfg.eid>=6) {
@@ -1621,7 +2338,7 @@ const Simulator = (() => {
       if (this.topaz)
         vul +=
           this.p(this.topaz, "SkillP01", this.topaz.side === "Back" ? 4 : 3) +
-          (kind === "follow" ? this.p(this.topaz, "Skill02", 1) : 0);
+          (followHit ? this.p(this.topaz, "Skill02", 1) : 0);
       if (this.debuff.has("醇醉")) vul += this.p(this.ling, "Skill03", 3);
       if (u === this.night && u.side === "Front" && this.petDist.has(u.id))
         bonus += u.pet.SkillP01?.params[0] || 0;
@@ -1646,7 +2363,7 @@ const Simulator = (() => {
       if (isDot && this.kafka?.cfg.eid >= 2) bonus += 0.33;
       if (isDot && this.debuff.has("卡芙卡持续易伤")) vul += 0.3;
       if (cone === 21001) bonus += cp[0] * Math.min(cp[1], negative);
-      if (cone === 21006 && kind === "follow") bonus += cp[0];
+      if (cone === 21006 && followHit) bonus += cp[0];
       if (cone === 21008 && isDot) bonus += cp[1];
       if (cone === 21010) bonus += cp[0] * Math.min(cp[1], u.coneHits || 0);
       if (cone === 21013 && kind === "ult") bonus += cp[0];
@@ -1655,7 +2372,7 @@ const Simulator = (() => {
       if (cone === 22002 && u.turns - u.turnLastUlt < cp[2]) bonus += cp[1];
       if (cone === 22004) bonus += cp[1] * Math.min(7, this.weak.size);
       if (cone === 24000 && u.turns - (u.lastBreak ?? -100) < cp[3]) bonus += cp[2];
-      if (this.set(u, 120) && kind === "ult" && u.turns - (u.lastFollow ?? -100) < 1) bonus += 0.36;
+      if (this.set(u, 120) && kind === "ult" && (opts.counter||u.turns - (u.lastFollow ?? -100) < 1)) bonus += this.db.sets[120].rules[1].params[1];
       if (this.set(u, 122) && ["ult", "skill"].includes(kind))
         bonus += 0.2 + (kind === "skill" && u.extraSkill ? 0.25 : 0);
       if (this.set(u, 134) && kind === "basic") bonus += 0.36;
@@ -1682,13 +2399,13 @@ const Simulator = (() => {
       if (this.set(u, 119) && br) def += (q.be >= 1.5 ? 0.1 : 0) + (kind === "super" && q.be >= 2.5 ? 0.15 : 0);
       if (this.set(u, 102) && kind === "basic") bonus += 0.1;
       if (this.set(u, 107) && kind === "skill") bonus += 0.12;
-      if (this.set(u, 115, 2) && kind === "follow") bonus += 0.2;
+      if (this.set(u, 115, 2) && followHit) bonus += 0.2;
       if (this.set(u, 306) && crit >= 0.5 && ["ult", "follow"].includes(kind)) bonus += 0.15;
       if (this.set(u, 309) && crit >= 0.7 && ["basic", "skill"].includes(kind)) bonus += 0.2;
       if (this.set(u, 311)) bonus += q.speed >= 160 ? 0.18 : q.speed >= 135 ? 0.12 : 0;
       if (this.set(u, 322) && isDot) bonus += q.atk >= 3600 ? 0.24 : q.atk >= 2400 ? 0.12 : 0;
       if (this.set(u, 328) && u.maxSP >= 200) bonus += Math.min(0.32, 0.002 * (u.maxSP - 200));
-      if (this.set(u, 315) && kind === "follow")
+      if (this.set(u, 315) && followHit)
         bonus +=
           0.05 *
           Math.min(
@@ -1718,14 +2435,18 @@ const Simulator = (() => {
         super: "Element",
         break: "Element",
       }[kind];
+      if(this.jing && (kind==='servant'||kind==='pet'||u===this.coneActor && u.lc.pet))
+        bonus+=this.p(this.jing,'SkillPC02',1)+this.summonPower()*this.p(this.jing,'SkillPC02',2);
       const bonusLuck =
         kind === "basic"
           ? sum(this.list(u, "353204"), (g) => Math.min(g.params[3], (u.sinceBasic || 0) * g.params[2]))
           : 0;
       const lvl=u.r.trial.level+20, foeLvl=this.o.level+20;
-      const defense=lvl/(lvl+foeLvl*Math.max(0,1-def));
+      const targetDefense=this.target?this.target.def*(1+E.property(this.target,"DefenceAddedRatio")):foeLvl*10;
+      const defense=lvl/(lvl+targetDefense/10*Math.max(0,1-def));
       const fullPen=pen+(st.AllDamageTypePenetrate||0);
-      const resist=1-cap(this.o.res-fullPen,-1,.9);
+      const resistance=this.target?E.resistance(this.target,opts.element||u.r.element):this.o.res;
+      const resist=1-cap(resistance-fullPen,-1,.9);
       const elementBonus=st[(opts.element || u.r.element)+"AddedRatio"]||0;
       const critRate=cap(opts.fixedCrit ?? crit,0,1), critDmg=opts.fixedCD ?? (cd+(opts.cd||0));
       const luck=isDot?this.bandDotLuck:q.luck;
@@ -1734,10 +2455,15 @@ const Simulator = (() => {
         factors.push(["光锥击破修正",1+lc.breakBonus],
           ["常规增伤（1 + 通用及条件增伤 + 属性增伤）",(br||opts.joy)?1:1+bonus+elementBonus],
           ["暴击期望（1 + 有效暴击率 × 暴伤）",br || isDot?1:1+critRate*critDmg],
-          ["防御区",defense],["抗性区",resist],["易伤区",1+vul+(opts.vul||0)],
-          ["韧性状态",this.broken?1:.9]);
-        for(const i of [1,3,4])factors.push(["币战独立增幅 "+i,1+(st["ExtraAllDamageTypeAddedRatio"+i]||0)]);
-        factors.push(["币战伤害类型增幅",1+(st["Extra"+statKind+"DamageAddedRatio1"]||0)],
+          ["防御区",defense],["抗性区",resist],["易伤区",Math.max(0,1+vul+(opts.vul||0)+(this.target?E.property(this.target,'AllDamageTypeTakenRatio'):0))],
+          ...(this.target?E.mitigation(this.target,this.broken):[["韧性状态",this.broken?1:.9]]));
+        for(const i of [1,3,4]){
+          const weak=i===1 && this.debuff.has("虚弱")?sum([...this.lights.values()],l=>l.id===100204?l.params[1]:0):0;
+          const inherits=this.levels[200702] && (this.inAhaTurn?u.traits.has(200702):opts.ahaSkill);
+          const aha=i===1 && inherits?((this.strategies.get(240901)?.[0]||0)+(this.invest.ahaAmp||0))*this.db.scenario.investments.ahaSkill[this.levels[200702].n][1][0]:0;
+          factors.push(["币战独立增幅 "+i+(weak?"（含脆弱杀手）":"")+(aha?"（含阿哈转移）":""),1+(st["ExtraAllDamageTypeAddedRatio"+i]||0)+weak+aha]);
+        }
+        factors.push(["币战伤害类型增幅",1+(st["Extra"+statKind+"DamageAddedRatio1"]||0)+(opts.counter&&kind==="ult"?st.ExtraInsertDamageAddedRatio1||0:0)],
           ["幸运一击期望",1+luck*(q.luckDmg+bonusLuck)],[u.side==="Front"?"前台强度 ÷ 100":"后台强度 ÷ 100",p/100],
           ["技能独立倍率",opts.amp??1]);
         if(opts.joy)factors.push(["币战欢愉伤害增幅",1+(st.ExtraElationDamageAddedRatio1||0)]);
@@ -1749,29 +2475,55 @@ const Simulator = (() => {
         if(this.hys?.cfg.eid>=1 && isDot)factors.push(["海瑟音星魂一",1.16]);
         if(this.yunli && u.cfg.gear.some(Boolean)){
           const n=u.cfg.gear.filter(Boolean).length;
-          if(u===this.yunli && kind==="follow")factors.push(["云璃追击",this.p(u,"SkillPC01",n-1,1)]);
+          if(u===this.yunli && followHit)factors.push(["云璃追击",this.p(u,"SkillPC01",n-1,1)]);
           else if(u!==this.yunli && this.yunli.side==="Back")factors.push(["云璃后台加成",this.p(this.yunli,"SkillPC01",n+2,1)]);
         }
         for(const g of u.gear)if(["020202","030302"].includes(g.ability.split("_").at(-1)))factors.push([g.name,g.params[1]]);
         factors.push(["关卡减伤",1-this.o.reduce]);
         if(this.lights.get(u.id)?.id===100110)factors.push(["主角光环",this.lights.get(u.id).params[0]]);
       }
+      if(kind!=='true' && this.lights.get(u.id)?.id===100412)factors.splice(0,factors.length,['薪火相传 · 固定结算',1]);
+      if(kind!=='true' && this.affixes.size){
+        const aff=this.affixes;
+        if(aff.has(3003) && u.cfg.gear.filter(Boolean).length<3)factors.push(['装备词缀',aff.get(3003)[0]]);
+        if(aff.has(3007) && this.damageLeader)factors.push(['伤害排名词缀',aff.get(3007)[Number(this.damageLeader!==u)]]);
+        if(aff.has(4024))factors.push(['区别对待',aff.get(4024)[Math.min(3,u.cfg.star)-1]]);
+        if(aff.has(4037))factors.push(['霸占舞台',aff.get(4037)[Number(!this.lights.has(u.id))]]);
+        if(aff.has(4026))factors.push(['库藏生锈',1-aff.get(4026)[1]*Math.min(aff.get(4026)[2],this.invest.stock||0)]);
+        if(u.attacks<(aff.get(u.side==='Front'?3001:3002)?.[0]||0) || u.affixMisfire || this.lights.get(u.id)?.id===100412)
+          factors.splice(0,factors.length,['熄火 · 固定结算',1]);
+      }
       const value=product(factors);
       if (!Number.isFinite(value) || value < 0) throw Error("伤害包数值无效：" + u.name + " " + label);
-      if (kind !== "true") {
-        this.nonTrueDmg+=value;this.pamStore+=value;
-        if(this.native.has(1406))F.record(this,value);
-        if(this.cyrene && this.levels[200602] && !opts.noRecord)this.cyrene.recorded=(this.cyrene.recorded||0)+value;
-        if(this.tune?.cfg.eid>=1 && this.musicians)this.tuneStore+=value*this.rank(this.tune,1,2);
-      }
       if (!br && !isDot && kind !== "true") u.coneHits = (u.coneHits || 0) + 1;
-      u.damage += value;
-      this.teamDmg += value;
-      this.row(u, label, value, kind, opts.trigger || "");
+      const priorElement=this.hitElement,priorJoy=this.hitJoy;this.hitElement=opts.element||u.r.element;this.hitJoy=!!opts.joy;
+      const credited=this.row(u, label, value, kind, opts.trigger || "",undefined,0,opts.noRecord,opts.nonlethal);
+      if(followHit && credited>0 && this.set(u,115)){
+        const p=this.db.sets[115].rules[1].params;
+        u.dukeStacks=Math.min(p[1],(u.dukeStacks||0)+1);
+        u.dukeEnd=(u.lc.finished||0)+p[2];this.statsDirty=true;
+      }
+      this.hitElement=priorElement;this.hitJoy=priorJoy;
       if(this.record)Object.assign(this.logs.at(-1),{power:p,formula:{factors,baseParts:basis.parts,origin:opts.origin,
-        inputs:kind==="true"?[]:[["攻击方等级 + 20",lvl],["目标等级 + 20",foeLvl],["减防及无视防御",def],
-          ["目标抗性",this.o.res],["抗性穿透及减抗",fullPen],["常规及条件增伤",bonus],["当前属性增伤",elementBonus],
+        inputs:kind==="true"?[]:[["攻击方等级 + 20",lvl],["目标等级 + 20",foeLvl],["目标当前防御",targetDefense],["减防及无视防御",def],
+          ["目标抗性",resistance],["抗性穿透及减抗",fullPen],["常规及条件增伤",bonus],["当前属性增伤",elementBonus],
+          ...(u===this.counterKing&&this.counterIgnore?[["后台反击星徽 · 已含于无视防御",this.counterIgnore]]:[]),
+          ...(u===this.blade&&u.side==='Front'?[["剑葬此身 · 合并减伤",q.convertedReduce],["剑葬此身 · 已计入常规增伤",q.bladeBonus],["幻造巨铠层数",u.armorStacks||0],["此身未尽增伤层数",u.rebirth||0]]:[]),
+          ...(this.target?.mods.has('反击 · 挑衅')?[["挑衅 · 已含于易伤",this.levels[200802].params[5]]]:[]),
+          ...(this.sparkle?[["花火 · 幻相与谜诡易伤",supportMods.halo],["花火 · 谜语易伤",supportMods.riddle]]:[]),
           ["有效暴击率",critRate],["暴击伤害",critDmg],["幸运率",luck],["幸运伤害",q.luckDmg+bonusLuck]]}});
+      if(this.target && this.affixes.has(4002) && u.side==="Front" && !["true","dot","break","super","additional"].includes(kind) && this.target.defendedSerial!==(this.bladeActionToken||this.turnSerial)){
+        this.target.defendedSerial=this.bladeActionToken||this.turnSerial;
+        const n=this.target.atk*(1+E.property(this.target,'AttackAddedRatio'))*this.affixes.get(4002)[0];
+        const def=10*(this.target.level+20),raw=n*def/(def+u.panel.def)*Math.max(0,1-u.panel.reduction)*(1+this.bladeTaken(u));
+        const shield=Math.min(raw,u.shield);u.shield-=shield;u.dragonShield=Math.min(u.shield,u.dragonShield||0);
+        const hp=(u.hpFraction??1)*u.panel.hp;u.hpFraction=Math.min(hp,Math.max(u===this.blade?.01*u.panel.hp:1,hp-(raw-shield)))/u.panel.hp;
+        this.row(u,'正当防卫 · 非致命反击',0,'incoming',this.target.name);
+        if(this.record)Object.assign(this.logs.at(-1),{amount:raw,changes:[[u.name,'护盾',u.shield+shield,u.shield],[u.name,'当前生命',hp,u.hpFraction*u.panel.hp]],
+          formula:{factors:[['反击基础伤害',n],['我方防御区',def/(def+u.panel.def)],['我方减伤区',Math.max(0,1-u.panel.reduction)],['此身未尽易伤',1+this.bladeTaken(u)]]}});
+        const lost=hp-u.hpFraction*u.panel.hp;
+        if(lost>0){this.onEnemyHPLoss(u,lost);this.bladeInjured(u,lost);}
+      }
       this.updateLeader(u);
       if(kind!=="true"){
         const c=this.cyrene;
@@ -1780,10 +2532,13 @@ const Simulator = (() => {
           this.hit(u,"true",()=>scaled("触发命中的非真实伤害",value,ratio,"昔涟结界倍率"),"昔涟结界 · 真实伤害",{trigger:label});
         }
         const light=this.lights.get(u.id), pressure=this.strategies.get(201001);
+        if(this.deconstruction)this.hit(u,"true",()=>scaled("触发伤害",value,this.deconstruction,"解构倍率"),"解构",{trigger:label});
+        if(this.strategies.has(251401) && luck>0 && (luck>=1||I.draw(this)<luck))
+          this.setStatus(u,'打人就打脸',this.strategies.get(251401)[2]);
         if(light?.id===120401)this.hit(u,"true",()=>(this.damageBase([["触发伤害",value],["主角光环倍率",light.params[0]]])),"灵魂打击者",{trigger:label});
-        if(pressure && u.cfg.star>this.invest.enemyStar)this.hit(u,"true",()=>(this.damageBase([["触发伤害",value],["策略倍率",pressure[2]]])),"星级压制",{trigger:label});
+        if(pressure && u.cfg.star>(this.target?.star??this.invest.enemyStar))this.hit(u,"true",()=>(this.damageBase([["触发伤害",value],["策略倍率",pressure[2]]])),"星级压制",{trigger:label});
         if(light?.id===100302 && kind==="dot"){
-          u.stormAccum=(u.stormAccum||0)+value;
+          u.stormAccum=(u.stormAccum||0)+credited;
           this.queueStorm(u);
         }
       }
@@ -1799,10 +2554,14 @@ const Simulator = (() => {
     }
     cast(u, tag, unique = false) {
       if(u?.inactive)return;
+      if(tag==="额外回合" || tag==="光环额外回合" || tag==="弑神登神" || (tag==="共舞" && u.emblem && !u.r.traits.includes(101002))){
+        this.turnOrder.extra.push({u,tag});return;
+      }
       if (unique && this.pending.some((v) => v[0] === u && v[1] === tag)) return;
       this.pending.push([u, tag]);
     }
     applyDot(u, name, ratio, ele, life = 2) {
+      this.deconstruct(u);
       this.statsDirty=true;
       this.dotVersion++;
       if(u.coneId===23047)LC.soul(this,u);
@@ -1817,10 +2576,13 @@ const Simulator = (() => {
       });
     }
     neutral(base, label, ele, trigger, dot = false, actor, baseParts) {
+      if(this.target?.hp<=0)return;
+      const resistance=this.target?E.resistance(this.target,ele):this.o.res;
       const lc=LC.targets(this,dot?"dot":"follow");
       let def = this.frostDefenseDown()+lc.def,
         vul = this.gearVulnerability()+lc.vul,
         pen = 0;
+      if(this.sparkle||this.tribbie){const m=Support.targetStats(this,null);def+=m.def;vul+=m.halo+m.riddle;}
       if (this.debuff.has("败谢")) def += this.p(this.dahlia, "Skill03", 2);
       if (this.debuff.has("天鹅减防")) def += this.p(this.swan, "Skill02", 3);
       if (this.debuff.has("攻陷")) def += this.ensnare;
@@ -1840,23 +2602,31 @@ const Simulator = (() => {
       if (this.swan?.cfg.eid >= 1 && ["Fire", "Wind", "Thunder", "Physical"].includes(ele)) pen += 0.25;
       if (this.dahlia?.cfg.eid >= 2) pen += 0.2;
       if(this.native.size){const m=F.damage(this,null,dot?"dot":"follow");def+=m.def;vul+=m.vul;pen+=m.pen;}
-      const factors=[["结算基数",base],["防御区",100/(100+(this.o.level+20)*Math.max(0,1-def))],
-        ["抗性区",1-cap(this.o.res-pen,-1,.9)],["易伤区",1+vul],["韧性状态",this.broken?1:.9],["关卡减伤",1-this.o.reduce]];
+      const targetDefense=this.target?this.target.def*(1+E.property(this.target,"DefenceAddedRatio")):10*(this.o.level+20);
+      const factors=[["结算基数",base],["防御区",100/(100+targetDefense/10*Math.max(0,1-def))],
+        ["抗性区",1-cap(resistance-pen,-1,.9)],["易伤区",Math.max(0,1+vul+(this.target?E.property(this.target,'AllDamageTypeTakenRatio'):0))],
+        ...(this.target?E.mitigation(this.target,this.broken):[["韧性状态",this.broken?1:.9]]),["关卡减伤",1-this.o.reduce]];
       const value=product(factors);
-      this.teamDmg += value;this.nonTrueDmg+=value;
-      this.sideDmg += value;
-      this.pamStore += value;
-      if(this.native.has(1406))F.record(this,value);
-      this.row(null, label, value, dot ? "dot" : "follow", trigger,actor);
-      if(this.record)this.logs.at(-1).formula={factors,baseParts,inputs:[["攻击方等级 + 20",100],["目标等级 + 20",this.o.level+20],["减防及无视防御",def],["目标抗性",this.o.res],["抗性穿透及减抗",pen]]};
+      const priorElement=this.hitElement,priorJoy=this.hitJoy;this.hitElement=ele;this.hitJoy=false;
+      const credited=this.row(null, label, value, dot ? "dot" : "follow", trigger,actor);
+      this.hitElement=priorElement;this.hitJoy=priorJoy;
+      if(this.record)this.logs.at(-1).formula={factors,baseParts,inputs:[["攻击方等级 + 20",100],["目标等级 + 20",this.o.level+20],["目标当前防御",targetDefense],["减防及无视防御",def],["目标抗性",resistance],["抗性穿透及减抗",pen]]};
+      this.neutralDeconstruction(credited,label,actor);
     }
-    hysApply() {
+    neutralDeconstruction(value,source,actor){
+      if(!this.deconstruction || !value || this.target?.hp<=0)return;
+      const damage=value*this.deconstruction;
+      this.row(null,'解构',damage,'true',source,actor);
+      if(this.record)this.logs.at(-1).formula={factors:[['触发伤害',value],['解构倍率',this.deconstruction]]};
+    }
+    hysApply(count, probability, mazeElement) {
       if (!this.hys) return false;
       const types = ["Wind", "Physical", "Fire", "Thunder"];
-      const copies = this.hys.cfg.eid >= 1 ? 2 : 1;
+      const copies = count ?? (this.hys.cfg.eid >= 1 ? 2 : 1);
       let applied = false;
       for (let k = 0; k < copies; k++) {
-        if (!this.chance(this.hys, this.requiredParam(this.hys, "SkillP01", 0))) continue;
+        const rate=mazeElement && k===1?this.rank(this.hys,1,1):probability ?? this.requiredParam(this.hys, "SkillP01", 0);
+        if (!this.chance(this.hys, rate)) continue;
         const pool = types
           .map((el) => ({ el, key: "天赋" + el + k }))
           .sort(
@@ -1864,7 +2634,8 @@ const Simulator = (() => {
               (this.dot.get(this.hys.id + ":" + a.key)?.life || 0) -
               (this.dot.get(this.hys.id + ":" + b.key)?.life || 0),
           );
-        const el = pool[0].el,
+        const pick=mazeElement?pool.find(v=>v.el===mazeElement):pool[0];
+        const el = pick.el,
           ratio =
             el === "Physical"
               ? Math.min(
@@ -1872,7 +2643,7 @@ const Simulator = (() => {
                   (this.o.hp * this.p(this.hys, "SkillP01", 2)) / this.hys.panel.atk,
                 )
               : this.p(this.hys, "SkillP01", 1);
-        this.applyDot(this.hys, pool[0].key, ratio, el);
+        this.applyDot(this.hys, pick.key, ratio, el, mazeElement?this.p(this.hys,"SkillP01",4):2);
         applied = true;
       }
       return applied;
@@ -1936,7 +2707,26 @@ const Simulator = (() => {
             this.dotVersion++;
           }
     }
+    fillUltimate(u,reason,perpetual=false){
+      if(u.inactive || !(u.modes.Skill03||u.modes.Skill32))return;
+      // ModifySPNew / ModifySpecialSP: two full refills before an ultimate do
+      // not create two actions. The regular readiness and planner rules apply.
+      const [owner,key,limit]=u===this.cyrene?[u,'memories',this.p(u,'SkillP01',2)]:
+        u===this.ach?[this,'charge',9]:u===this.aeon?[u,'vow',this.p(u,'SkillP01',10)]:[u,'energy',u.maxSP];
+      if(!(limit>0))return;
+      const prev=owner[key];owner[key]=limit;
+      if(perpetual)u.perpetualReady=true;
+      if(this.record){
+        this.row(u,reason+' · 补满终结技资源',0,'state','就绪后统一判定');
+        Object.assign(this.logs.at(-1),{changes:[[u.name,'终结技资源',prev,limit]],
+          ops:[[u.name,'终结技资源','补满至上限，重复补满不额外施放',prev+' → '+limit,limit]]});
+      }
+    }
     check() {
+      if(this.applyingTechniques)return;
+      if(this.ica)this.hyacineSettle();
+      this.flushBlade();
+      if(this.fuxuan)this.fuxuanScan();
       const ready=[];
       for (const u of this.u) {
         let threshold=u.maxSP;
@@ -1944,7 +2734,7 @@ const Simulator = (() => {
         if(u.aid===1221 && u.side==="Front") threshold=this.p(u,"Skill03",7);
         if(u===this.cyrene)threshold=this.p(u,"SkillP01",u.petHere?4:3);
         const charge=u===this.cyrene?u.memories:u===this.aeon?u.vow:u===this.ach?this.charge:u.energy;
-        if((u===this.robin && this.concerto) || !threshold || (!u.poemReady && charge<threshold) || !(u.modes.Skill03 || u.modes.Skill32) || u.transformed ||
+        if((u===this.robin && this.concerto) || !threshold || charge<threshold || !(u.modes.Skill03 || u.modes.Skill32) || u.transformed ||
            (u===this.blade && u.side==="Back") ||
            this.pending.some(([unit,tag])=>unit===u && tag==="终结技")) continue;
         if (this.planner && u.side==="Front") ready.push(u.id);
@@ -1984,6 +2774,8 @@ const Simulator = (() => {
       this.panels();
     }
     petSpeed(u) {
+      if(u.aid===1407 && u.openingDragon)return this.p(u,"Skill03",0);
+      if(u.aid===1402 && u.garmentLayers!=null)return u.panel.speed*this.p(u,"SkillP01",3)+u.garmentLayers*u.pet.SkillP01.params[0];
       if(u.nativeFront && u.aid===1414)return this.p(u,"SkillP01",4);
       if(u===this.warder)return this.p(u,"SkillP01",4);
       if(u===this.tune)return u.panel.speed*this.p(u,"SkillP01",1)*(1+this.rank(u,4,1)+this.atmosphere*this.rank(u,4,2));
@@ -1991,15 +2783,15 @@ const Simulator = (() => {
         return this.p(u, "SkillP01", 0) + (this.jingStacks - this.p(u, "SkillP01", 3)) * this.p(u, "SkillP01", 2);
       return this.p(u, "SkillP01", u === this.night ? 3 : 0);
     }
-    ashApply() {
+    ashApply(probability) {
       const u = this.pepper;
-      if (!u || !this.chance(u, this.p(u, "SkillP01", 0))) return false;
+      if (!u || !this.chance(u, probability ?? this.p(u, "SkillP01", 0))) return false;
       this.ash = Math.min(this.p(u, "SkillP01", 3), (this.dot.has(u.id + ":烬煨") ? this.ash : 0) + 1);
       this.applyDot(u, "烬煨", this.p(u, "SkillP01", 5), "Fire", this.p(u, "SkillP01", 4));
       return true;
     }
-    toughness(u, points, kind, fixed=false, ignoreWeak=0) {
-      if (points <= 0) return;
+    toughness(u, points, kind, fixed=false, ignoreWeak=0, attackStance=null) {
+      if (points <= 0 || this.target?.hp<=0 || this.o.tough<=0 || this.teamShield || E.weaknessProtected(this.target,u.r.element)) return;
       if (
         !this.weak.has(u.r.element) &&
         u !== this.fly &&
@@ -2012,38 +2804,39 @@ const Simulator = (() => {
         if(!weakIgnore)return;
         points*=weakIgnore;
       }
+      const enhanced=u===this.fly && (kind==="basic" || kind==="skill");
       const eff = fixed?1:
         1 +
         (u.stat.StanceBreakAddedRatio || 0) + (u.nativeFront && u.aid===1317 && u.ink>0?this.p(u,"Skill03",0):0) +
         (this.field ? this.p(this.dahlia,"Skill02",this.dahlia.side==="Back"?1:2) : 0) +
-        (u === this.fly && kind !== "ult" ? this.requiredParam(u, "Skill03", 1) + (u.cfg.eid >= 6 ? 0.5 : 0) : 0);
+        (enhanced ? this.requiredParam(u,"Skill03",1)+this.rank(u,6,1) : 0);
       const effective = points * eff,
         canSuper = this.broken || this.field;
       if (!this.broken || this.levels[200502] || this.extraBar) {
         u.shaved=(u.shaved||0)+Math.min(this.shield,effective);
+        if(this.target&&this.record)E.op(this,this.target.name,'韧性',u.name+' · 削韧（含弱点折算）','max(0, '+this.shield+' − '+points+' × '+eff+')',Math.max(0,this.shield-effective));
         this.shield -= effective;
-        if (this.shield <= 0) {
+        if (this.shield <= 0 && !(this.target && !this.broken && E.nextStance?.(this,this.target,u))) {
           const first=!this.broken;
           if(!first && this.fugue)this.fugueStacks=Math.min(this.p(this.fugue,"SkillP01",3),(this.fugueStacks||0)+1);
           if (this.boothill?.duel) {
             this.boothill.history=Math.min(this.p(this.boothill,"SkillP01",4),this.boothill.history+1);
             this.boothill.duel=false;
           }
-          if (!this.broken) this.foeDist += 2500;
+          if (!this.broken) this.delayEnemy(2500);
+          if(first && this.target && this.affixes.has(4030)){const a=this.affixes.get(4030);if(a[0]>0)E.setDistance(this,this.target,Math.max(0,this.foeDist-10000*a[0]),'击破触发敌方拉条');this.target.breakRage=a[1];}
           this.broken = true;
+          if(this.target)E.breakEvent?.(this,this.target,first?'OnBeingBreak':'OnRedStanceBeingBreak');
           u.lightBreaks=(u.lightBreaks||0)+1;
           u.lastBreak = u.turns;
           LC.broken(this,u);
           if(this.native.size)F.broken(this);
-          if (u === this.fly && u.cfg.eid >= 2 && kind !== "ult" && u.extraAt !== u.turns) {
-            u.extraAt = u.turns;
-            this.cast(u, "额外回合");
-          }
+          if(enhanced)this.fireflyExtra(u,"弱点击破");
           const factor =
             { Physical: 2, Fire: 2, Wind: 1.5, Thunder: 1, Ice: 1, Imaginary: 0.5, Quantum: 0.5 }[u.r.element] ||
             1;
           const base = 3767.5535 * (1 + u.panel.be) * (0.5 + this.o.tough / 40);
-          const breakOpts = u === this.fly && kind !== "ult" ? {
+          const breakOpts = enhanced ? {
             vul: this.p(u, "Skill03", 0), ignore: kind === "skill" && u.cfg.eid >= 1 ? 0.15 : 0,
           } : {};
           this.hit(u, "break", ()=>({value:base*factor,parts:[["等级击破基数",3767.5535],["1 + 击破特攻",1+u.panel.be],["0.5 + 韧性上限 ÷ 40",.5+this.o.tough/40],["属性倍率",factor]]}), "弱点击破", breakOpts);
@@ -2082,39 +2875,119 @@ const Simulator = (() => {
           } else if(first && this.fugue) {
             this.extraBar=true;this.shield=this.o.tough*this.p(this.fugue,"SkillP01",0);
           } else { this.shield = 0;this.extraBar=false; }
+          if(this.target&&this.shield>0){
+            E.breakEvent?.(this,this.target,'OnEnterRedStance');
+            if(this.record)E.op(this,this.target.name,'韧性','生成额外韧性',this.o.tough+' × '+(this.shield/this.o.tough),this.shield);
+          }
           if (this.set(u, 111)) u.energy += 3;
         }
       }
-      if (canSuper || this.broken) {
-        let ratio = this.dahlia && (this.field || this.broken) ? this.requiredParam(this.dahlia, "SkillP01", 4) : 0;
-        if(this.broken && this.fugue)ratio+=this.p(this.fugue,"SkillP01",1);
-        if ((this.field || this.broken) && this.dahlia?.cfg.eid >= 1) ratio += 0.4;
-        if (u === this.fly) {
-          const trace = u.r.trial.talents?.Point07?.params;
-          if (trace) ratio += u.panel.be >= trace[1] ? trace[3] : u.panel.be >= trace[0] ? trace[2] : 0;
-          if (kind === "ult") ratio += this.p(u, "Skill32", 3);
-        }
-        if (u === this.dahlia && kind === "follow" && this.broken) ratio += this.p(u,"SkillP01",u.side==="Front"?6:2);
-        if (ratio > 0)
-          this.hit(u, "super", ()=>({value:3767.5535*(1+u.panel.be)*effective/10*ratio,parts:[["等级击破基数",3767.5535],["1 + 击破特攻",1+u.panel.be],["有效削韧 ÷ 10",effective/10],["超击破倍率",ratio]]}), "超击破", {
-            vul: u === this.fly && kind !== "ult" ? this.p(u, "Skill03", 0) : 0,
-            ignore: u === this.fly && kind === "skill" && u.cfg.eid >= 1 ? 0.15 : 0,
-          });
+      // BattleCommonRule samples Break / ForceSuperBreak before this segment removes toughness.
+      if(!canSuper)return;
+      if(attackStance){
+        attackStance.set(this.target,(attackStance.get(this.target)||0)+effective);
+        if(u===this.dahlia && kind==="follow")this.superBreak(u,kind,effective,true);
       }
+      else this.superBreak(u,kind,effective);
+    }
+    fireflyExtra(u,reason){
+      if(u.cfg.eid<2 || u.extraAt===u.turns)return;
+      u.extraAt=u.turns;
+      this.cast(u,"额外回合");
+      this.row(u,"流萤星魂二 · 获得额外回合",0,"extra",reason);
+    }
+    superBreak(u,kind,effective,ownFollow=false) {
+      const deal=(ratio,label,trigger)=>{
+        if(ratio>0)this.hit(u,"super",()=>this.damageBase([["等级击破基数",3767.5535],["1 + 击破特攻",1+u.panel.be],["有效削韧 ÷ 10",effective/10],["超击破倍率",ratio]]),label,{
+          trigger,vul:u===this.fly && (kind==="skill"||kind==="basic")?this.p(u,"Skill03",0):0,
+          ignore:u===this.fly && kind==="skill" && u.cfg.eid>=1?this.rank(u,1,0):0,
+        });
+      };
+      if(ownFollow){
+        deal(this.requiredParam(u,"SkillP01",u.side==="Front"?6:2),"超击破 · 大丽花追击","逐段记录削韧");
+        return;
+      }
+      if(this.dahlia)deal(this.requiredParam(this.dahlia,"SkillP01",4)+this.rank(this.dahlia,1,3),"超击破 · 大丽花天赋","攻击削韧");
+      if(this.broken && this.fugue)deal(this.p(this.fugue,"SkillP01",1),"超击破 · 忘归人天赋","攻击削韧");
+      if(u===this.fly){
+        const trace=u.r.trial.talents.Point07.params;
+        deal(u.panel.be>=trace[1]?trace[3]:u.panel.be>=trace[0]?trace[2]:0,"超击破 · 自限装甲","攻击结束");
+        if(kind==="ult")deal(this.p(u,"Skill32",3),"超击破 · 超新星过载","攻击结束 · 取本季技能表倍率");
+      }
+    }
+    livingCount(){
+      return Math.max(1,this.enemies?.filter(e=>e.hp>0).length||0);
+    }
+    dahliaFollow(u,n){
+      const primary=this.target,stance=new Map();
+      for(let i=0;i<n;i++){
+        if(primary){
+          const alive=this.enemies.filter(e=>e.hp>0);
+          if(!alive.length)break;
+          if(alive.length>1)this.bounceRng=(Math.imul(1664525,this.bounceRng)+1013904223)>>>0;
+          E.bind(this,alive[Math.floor(this.bounceRng/4294967296*alive.length)]);
+        }
+        this.hit(u,"follow",()=>scaled("攻击力",u.panel.atk,this.p(u,"SkillP01",0)),"大丽花追击");
+        this.toughness(u,u.modes.SkillP01.stance[0],"follow",false,0,stance);
+      }
+      for(const [target,points] of stance){
+        if(target)E.bind(this,target);
+        this.superBreak(u,"follow",points);
+      }
+      if(primary)E.bind(this,primary);
+    }
+    withRandomLiving(pool,fn){
+      if(!this.enemies)return fn();
+      const list=[...pool].filter(x=>x?.hp>0),before=this.target;
+      if(!list.length)return;
+      const chosen=list.length===1?list[0]:list[Math.floor(I.draw(this)*list.length)];
+      try{E.bind(this,chosen);fn();}finally{E.bind(this,before);}
+    }
+    selectBait(){
+      if(this.bait?.hp>0 && this.bait.phase===this.baitPhase)return this.bait;
+      this.bait=this.enemies?.filter(e=>e.hp>0).sort((a,b)=>a.hp-b.hp||a.slot-b.slot)[0];
+      this.baitPhase=this.bait?.phase;
+      if(this.bait && this.record)this.row(this.ranger,'饲饵 → '+this.bait.name,0,'state','存活敌人中当前生命最低者');
+      return this.bait;
+    }
+    withBait(fn){
+      if(!this.enemies)return fn();
+      const before=this.target,v=this.selectBait();
+      if(v)try{E.bind(this,v);fn();}finally{E.bind(this,before);}
+    }
+    addGreed(n,reason){
+      if(!n||!this.ranger)return;
+      const old=this.rangerGreed,max=this.p(this.ranger,'SkillP01',5);
+      this.rangerGreed=Math.min(max,old+n);
+      this.rangerCollected=(this.rangerCollected||0)+n;
+      if(this.record){
+        this.row(this.ranger,'婪酣 '+this.rangerGreed+'/'+max,0,'state',reason);
+        this.logs.at(-1).ops=[[this.ranger.name,'婪酣',reason,'min('+max+', '+old+' + '+n+')',this.rangerGreed]];
+      }
+    }
+    targets(scope,fn,roster){
+      if(!this.target){fn(true);return;}
+      const primary=this.target,alive=roster||this.enemies.filter(e=>e.hp>0),i=alive.indexOf(primary);
+      const chosen=scope==='all'?alive:scope==='adjacent'?alive.filter((_,j)=>i>=0&&Math.abs(i-j)===1):scope==='blast'?alive.filter((_,j)=>i>=0&&Math.abs(i-j)<=1):[primary];
+      try{for(const e of chosen){if(e.hp<=0)continue;E.bind(this,e);fn(e===primary);}}
+      finally{E.bind(this,primary);}
     }
     simple(u, s, kind, multi = 1) {
       if (!s) return false;
-      const prog = u.behavior.hits[s.key];
+      const roster=this.enemies?.filter(e=>e.hp>0);
+      const targetPrograms=this.enemies && (this.db.targeting|| (typeof require==='function'?require('./targeting.json'):{}));
+      const scoped=targetPrograms?.[u.id+'/'+u.cfg.star+'/'+u.side.toLowerCase()]?.[s.key];
+      const prog = scoped || u.behavior.hits[s.key];
       let did = false;
       if (prog?.length) {
-        const parts=prog.map(([expr,split,type,element,basis])=>({
+        const parts=prog.map(([expr,split,type,element,basis,scope])=>({scope,
           rate:paramExpression(u,expr),split,element,basis:basis||"atk",
           hitKind:({DOT:"dot",Insert:"follow",Normal:"basic",Ultra:"ult",BPSkill:"skill"})[type]||kind
         }));
         if(parts.every(part=>Number.isFinite(part.rate*part.split) && part.rate*part.split>=0)){
           for(const part of parts){
-            this.hit(u,part.hitKind,()=>this.damageBase([[metrics[part.basis],u.panel[part.basis]],["技能倍率",part.rate],["本段占比",part.split]]),
-              s.name,{element:part.element||u.r.element,amp:multi,origin:"4.7 行为树分段 · "+(u.behavior?.entries[s.key]||s.key)+" · 技能 "+s.id+" Lv."+s.level});
+            this.targets(part.scope,()=>this.hit(u,part.hitKind,()=>this.damageBase([[metrics[part.basis],u.panel[part.basis]],["技能倍率",part.rate],["本段占比",part.split]]),
+              s.name,{element:part.element||u.r.element,amp:multi,origin:"4.7 行为树分段 · "+(u.behavior?.entries[s.key]||s.key)+" · 技能 "+s.id+" Lv."+s.level}),roster);
           }
           did = true;
         }
@@ -2126,17 +2999,34 @@ const Simulator = (() => {
         u.notes.add("按主目标技能倍率估算：" + s.name);
       }
       if (!did && s.text.includes("伤害")) u.notes.add("未解析此技能的完整出伤：" + s.name);
-      if (did) this.toughness(u, Math.max(0, ...s.stance.slice(0, 2)), kind);
+      if(did){
+        if(this.enemies){for(const [i,scope] of ['main','all','adjacent'].entries())if(s.stance[i])this.targets(scope,()=>this.toughness(u,s.stance[i],kind),roster);}
+        else this.toughness(u, Math.max(0,...s.stance.slice(0,2)),kind);
+      }
       return did;
     }
-    resolve(u, tag) {
+    resolve(u, tag, openingTarget) {
+      this.bladeActionToken={};
+      if(tag==='太卜 · 回天'){this.fuxuanRescue();return;}
+      if(tag==='初霁的虹彩'){
+        const pet=this.ica;
+        if(!pet||!pet.charges||u.frozenTurns)return;
+        pet.charges--;
+        this.row(u,'初霁的虹彩 · 剩余 '+pet.charges+' 点',0,'heal','前台生命低于或等于阈值');
+        pet.busy='rainbow';
+        try{
+          for(const v of this.u.filter(x=>x.side==='Front'))
+            this.hyacineHeal(v,v.panel.hp*this.p(u,'SkillPC01',1),'暖阳之虹');
+        }finally{pet.busy=false;}
+        this.check();
+        return;
+      }
       if(tag==="渐冻寒潮"){
         const n=u.stormCount||0, a=this.lights.get(u.id).params, base=this.o.baseAttack;
         u.stormAccum-=base*(a[0]+n*a[2]);
         u.stormCount=n+1;
         const packet=base*(a[1]+n*a[3])/5;
         for(let i=0;i<5;i++){
-          u.damage+=packet;this.teamDmg+=packet;this.nonTrueDmg+=packet;this.pamStore+=packet;
           this.row(u,"渐冻寒潮 · 第 "+(i+1)+" 段",packet,"follow","主角光环");
           if(this.record)this.logs.at(-1).formula={factors:[["关卡基础攻击",base],["当前触发倍率",a[1]+n*a[3]],["五段均分",1/5]]};
         }
@@ -2163,11 +3053,12 @@ const Simulator = (() => {
         return;
       }
       const beforeDot = this.dotVersion;
+      const spentBefore=u.spent;
       const beforeShave=u.shaved||0;
       const natural = tag === "自然",
         forced = tag === "共舞",
         pet = tag === "召唤物行动",
-        ult = tag === "终结技" || tag === "永动机终结技" || (forced && u === this.ach);
+        ult = tag === "终结技" || (forced && u === this.ach);
       if(this.cyrene && u!==this.cyrene){
         const c=this.cyrene;
         if(pet && u.r.path==="Memory" || !pet && c.future.delete(u.id)){
@@ -2177,6 +3068,19 @@ const Simulator = (() => {
       }
       if (natural) {
         u.turns++;
+        if(this.set(u,106)){
+          const p=this.db.sets[106].rules[1].params;
+          if(u.hpFraction<=p[0]){this.heal(u,u,u.panel.hp*p[1]);LC.energy(u,p[2]);this.row(u,'铁卫 · 回合开始治疗与回能',0,'heal');}
+        }
+        if(u===this.blade&&u.side==='Front')u.bladeFree=Math.min(this.p(u,'SkillPC01',9),u.bladeFree+this.p(u,'SkillPC01',10));
+        u.ticketAmp=0;
+        const light=this.lights.get(u.id);
+        if(light?.id===120901){
+          const damage=u.panel.hp*light.params[1], blocked=Math.min(u.shield,damage);
+          u.shield-=blocked;
+          this.row(u,'风眼骑士 · 自伤 '+Math.round(damage)+'，护盾吸收 '+Math.round(blocked));
+          this.consumeHP(u,(damage-blocked)/u.panel.hp,u);
+        }
         if(this.native.size)F.start(this,u);
         if(this.navigator){
           const h=this.navigator;
@@ -2217,7 +3121,7 @@ const Simulator = (() => {
       let s,
         attacked = false,
         applied = false,
-        free = forced || !natural || u.side === "Back";
+        free = forced || (!natural && tag!=="光环额外回合") || u.side === "Back";
       if (ult) {
         u.lc.spentEnergy=!forced && !specialResources.has(u.aid)?Math.min(u.energy,u.maxSP):0;
         if (!forced) {
@@ -2226,7 +3130,7 @@ const Simulator = (() => {
           else u.energy = u.side==="Front" && specialResources.has(u.aid) ? 0 : 5;
           if (u === this.ach) this.charge = 0;
         }
-        u.poemReady=false;u.ults++;
+        u.ults++;
         u.turnLastUlt = u.turns;
         s = u.modes.Skill03;
       } else if (kind === "follow") {
@@ -2235,11 +3139,11 @@ const Simulator = (() => {
         s = u.modes.SkillP01;
       } else {
         const preferBasic =
-          u.cfg.policy === "basic" || (u.cfg.policy === "auto" && !u.modes.Skill02 && !u.modes.Skill21);
+          u.cfg.policy === "basic" || (u.cfg.policy === "auto" && (this.lights.get(u.id)?.id===100306 || !u.modes.Skill02 && !u.modes.Skill21));
         if (
-          natural &&
+          (natural || tag==='光环额外回合') &&
           u.side === "Front" &&
-          (preferBasic || (this.sp < 1 && u !== this.serv && !(u === this.fly && u.cfg.eid >= 1)))
+          (preferBasic || (this.sp < 1 && !(u===this.sparkle && u.freeSkill) && u !== this.serv && !(u === this.fly && u.cfg.eid >= 1)))
         )
           kind = "basic";
         s =
@@ -2250,6 +3154,7 @@ const Simulator = (() => {
         if (u.side === "Back" && s && ["Skill01", "Skill11"].includes(s.key)) kind = "basic";
       }
       if (u===this.boothill && !ult && !u.duel && kind==="skill") {
+        if(u.mazeImplant){this.implant("Physical",u.mazeImplant);u.mazeImplant=0;}
         u.duel=true;u.duelUntil=u.turns+this.p(u,"Skill02",2);
         if(!free){this.sp=Math.max(0,this.sp-1);u.spent++;}
       }
@@ -2264,6 +3169,11 @@ const Simulator = (() => {
       if(u===this.cyrene && u.petHere){if(ult)s=u.modes.Skill31;else{kind="basic";free=true;s=u.modes.Skill11;}}
       if(u===this.navigator && kind==="skill" && u.turns<(u.flagUntil||0))free=true;
       if(u===this.iceBlade && !ult){kind="skill";s=u.modes.Skill21;free=true;}
+      if(this.ica&&u===this.hyacine&&pet){kind='servant';s=u.modes.Skill01;}
+      if(u===this.blade && u.side==="Front" && !ult && kind!=="follow" && u.turns<u.hellUntil){
+        kind="basic";s=u.modes.Skill11;free=true;
+      }
+      if(u===this.fly)s=ult?u.modes.Skill32:kind==="basic"?u.modes.Skill11:u.modes.Skill21;
       if(u.nativeFront && !pet){
         const picked=F.select(this,u,kind,s,tag);kind=picked.kind;s=picked.skill;
         if(picked.free)free=true;
@@ -2274,6 +3184,7 @@ const Simulator = (() => {
         if (!free) this.sp = Math.min(this.spCap, this.sp + 1);
       }
       if (kind === "skill" && tag !== "开场结界") {
+        if(u===this.sparkle&&u.freeSkill&&!free){free=true;u.freeSkill=false;}
         u.skills++;
         u.turnLastSkill = u.turns;
         if (!free && u !== this.serv && !(u === this.fly && u.cfg.eid >= 1)) {
@@ -2282,15 +3193,57 @@ const Simulator = (() => {
           u.sinceBasic = (u.sinceBasic || 0) + 1;
         }
       }
+      if(this.sparkle&&u.spent>spentBefore)Support.spend(this,u,u.spent-spentBefore,LC);
+      if(u.cfg.mod===353004 && u.spent>spentBefore){
+        const a=this.db.gear[353004].params;
+        const total=a[2]+a[3]+a[4]+((u.ticketCoins||0)<2?a[5]:0), roll=I.draw(this)*total;
+        if(roll<a[2]+a[3])u.ticketAmp=(u.ticketAmp||0)+(roll<a[2]?a[0]:a[1]);
+        else if(roll<a[2]+a[3]+a[4]){this.sp=Math.min(this.spCap,this.sp+a[6]);this.cast(u,'光环额外回合');}
+        else {this.invest.coins++;u.ticketCoins=(u.ticketCoins||0)+1;}
+        this.row(u,'战技点奖券 · '+(roll<a[2]+a[3]?'普攻及战技增幅':roll<a[2]+a[3]+a[4]?'战技点及额外回合':'获得金币'));
+      }
       this.coneActor=u;u.lc.inAction=true;u.lc.applied=false;u.lc.contacted=false;
+      if(this.set(u,115)&&(kind==='follow'||u===this.yunli&&ult)){u.dukeEnd=0;u.dukeStacks=0;}
+      if(this.set(u,114)&&ult&&(LC.singleSupport(s)||/我方(?:全体|小队|前台)|队友/.test(s?.text||'')&& !/敌方/.test(s?.text||'')))
+        this.relicParty('messengerEnd',this.db.sets[114].rules[1].params[1],u,'骇域漫游的信使');
+      this.attackTargets=this.tribbie||this.dahlia?.cfg.eid>=1||this.counterKing||this.levels[200102]||this.forge||this.ranger?new Set():null;
+      const baitAtStart=this.ranger&&this.enemies?this.selectBait():null;
+      this.tribbieRecorded=0;
       LC.before(this,u,kind,pet);
+      if(!pet&&this.heatSources.length)this.gearHeat(u);
       this.panels();
       u.casts[tag] = (u.casts[tag] || 0) + 1;
-      this.row(u, tag + " · " + (s?.name || skillName[kind] || "行动"));
+      const marked=openingTarget && [1412,1414].includes(u.aid)?openingTarget:null;
+      this.row(u, tag + " · " + (s?.name || skillName[kind] || "行动")+(marked?" → "+marked.name:""),0,"",tag==="秘技插入战技"?"战技点消耗 0 · 自然行动条保留":"");
       if(u.nativeFront){
-        attacked=F.action(this,u,s,kind,tag);
+        attacked=F.action(this,u,s,kind,tag,marked);
       }else if (pet) {
-        if(u===this.warder){
+        if(this.ica&&u===this.hyacine){
+          this.icaAttack(u);
+        }else if(u.aid===1407 && u.openingDragon){
+          const breath=u.pet.Skill02, end=u.pet.SkillP04, trace=u.r.trial.talents.Point08.params;
+          let charges=this.rank(u,2,0),n=0;
+          while(u.openingDragon>0){
+            const rate=breath.params[Math.min(3,1+n)];
+            this.hit(u,"servant",()=>scaled("遐蝶生命上限",u.panel.hp,rate),breath.name,{bonus:trace[0]*Math.min(trace[1],n+1),trigger:"秘技死龙"});
+            this.toughness(u,Math.max(...breath.stance),"servant");
+            if(charges>0)charges--;else u.openingDragon=Math.max(0,u.openingDragon-breath.params[0]);
+            n++;
+          }
+          const ratio=end.params[0]+this.summonPower()*(u.dragonSummons||1)*this.p(u,"SkillPC01",0);
+          for(let i=0;i<end.params[1];i++){
+            this.hit(u,"servant",()=>scaled("遐蝶生命上限",u.panel.hp,ratio),end.name,{trigger:"秘技死龙离场"});
+            this.toughness(u,Math.max(...end.stance),"servant");
+          }
+          for(const v of this.u.filter(x=>x.side==="Front"))this.heal(u,v,u.panel.hp*end.params[2]+end.params[3]);
+          this.dragonFieldPen=0;
+          this.petDist.delete(u.id);LC.petLost(this,u);
+        }else if(u.aid===1402 && u.garmentLayers!=null){
+          const basic=u.pet.Skill01, talent=u.pet.SkillP01;
+          this.hit(u,"servant",()=>scaled("衣匠继承攻击力",u.panel.atk,basic.params[0]),basic.name);
+          this.toughness(u,Math.max(...basic.stance),"servant");
+          u.garmentLayers=Math.min(talent.params[2],u.garmentLayers+1);
+        }else if(u===this.warder){
           const v=this.dragonPartner, scale=u.dragonEmpowered?this.rank(u,2,0):1;
           const shield=(u.panel.atk*this.p(u,"SkillP01",0)+this.p(u,"SkillP01",1))*(u.dragonEmpowered?this.rank(u,2,1):1);
           for(const ally of this.u.filter(x=>x.side==="Front"))this.dragonShield(ally,shield);
@@ -2316,6 +3269,7 @@ const Simulator = (() => {
           this.advance(u,this.p(u,"SkillPC01",2),"召唤物行动",u);
           this.sp = Math.min(this.spCap, this.sp + this.p(u, "SkillPC01", 3));
         } else if (u === this.topaz) {
+          if(u.numbyEnergy){LC.energy(u,u.numbyEnergy);u.numbyEnergy=0;}
           this.hit(
             u,
             "follow",
@@ -2353,7 +3307,21 @@ const Simulator = (() => {
             this.p(this.jing, "SkillP01", 5),
             this.jingStacks + this.p(this.jing, "SkillPC02", 0),
           );
+        if(this.night && u!==this.night && this.levels[200602]){
+          const v=this.night, a=v.modes[v.side==='Front'?'SkillPC02':'SkillPC01'].params;
+          const gain=a[0]+a[3]*this.summonPower();this.nightCharge+=gain;
+          v.nightHealCharge=(v.nightHealCharge||0)+gain;
+          while(v.nightHealCharge>=a[1]){
+            v.nightHealCharge-=a[1];
+            const pet=v.pet.SkillP01, hp=v.side==='Front'&&pet?v.panel.hp*pet.params[0]:v.panel.hp;
+            for(const ally of this.u.filter(x=>x.side==='Front'))this.heal(v,ally,hp*a[2]);
+          }
+        }
         attacked = true;
+      } else if(this.fuxuan===u&&ult){
+        this.fuxuanUltimate(u,s);attacked=true;
+      } else if(this.ica&&u===this.hyacine){
+        this.hyacineSkill(u,s,ult);
       } else if(u===this.navigator){
         if(ult){this.navigatorUlt(u);attacked=true;}
         else if(kind==="skill" && u.turns>=(u.flagUntil||0)){u.flagUntil=u.turns+s.params[1];this.assists=this.assistCap;this.panels();}
@@ -2364,18 +3332,22 @@ const Simulator = (() => {
           const first=!u.petHere;
           u.memories=Math.max(0,u.memories-this.p(u,"SkillP01",first?3:4));u.petHere=true;
           if(first){
-            LC.summon(this,u);for(const ally of this.u)if(ally!==u && (ally.modes.Skill03||ally.modes.Skill32))ally.poemReady=true;
+            LC.summon(this,u);for(const ally of this.u)if(ally!==u)this.fillUltimate(ally,'昔涟首次终结技');
             if(u.cfg.eid>=6)for(const ally of this.u)this.advance(ally,this.rank(u,6,0),"昔涟首次终结技",u);
           }
-          this.panels();this.cyrenePet();u.story+=first?2:1;
-          if(u.story>=u.pet.SkillCY14.params[1]){u.story=0;this.cyrenePet(true);}
+          this.panels();this.turnOrder.extra.push({u,tag:"德谬歌额外回合",automatic:false});u.story+=first?2:1;
+          if(u.story>=u.pet.SkillCY14.params[1]){u.story=0;this.turnOrder.extra.push({u,tag:"德谬歌额外回合",automatic:true});}
         }else if(kind==="skill"){
           this.addMemory(s.params[2]);u.fieldUntil=u.turns+s.params[1];
         }else{
           this.addMemory(s.params[1]);
           this.hit(u,"basic",()=>scaled("昔涟生命上限",u.panel.hp,s.params[0]),s.name);
-          if(u.petHere)this.hit(u,"basic",()=>scaled("昔涟生命上限",u.panel.hp,s.params[2]),s.name+" · 群攻");
-          this.toughness(u,Math.max(0,...s.stance.slice(0,2)),kind);attacked=true;
+          this.toughness(u,s.stance[0],kind);
+          if(u.petHere)this.targets("all",()=>{
+            this.hit(u,"basic",()=>scaled("昔涟生命上限",u.panel.hp,s.params[2]),s.name+" · 群攻");
+            this.toughness(u,s.stance[1],kind);
+          });
+          attacked=true;
         }
         this.renewFuture();
       } else if(u===this.aeon){
@@ -2443,7 +3415,7 @@ const Simulator = (() => {
           this.addScale(s.params[2]+this.p(u,"SkillPC02",0)+Number(u.cfg.eid>=2));
           if(u.cfg.eid>=2)this.advance(u,1,"饮月星魂二",u);
           if(this.warder?.cfg.eid>=1)this.sp=Math.min(this.spCap,this.sp+this.rank(this.warder,1,0));
-          if(this.warder?.cfg.eid>=2 && this.petDist.has(this.warder.id)){this.petDist.set(this.warder.id,0);this.warder.dragonEmpowered=true;}
+          if(this.warder?.cfg.eid>=2 && this.petDist.has(this.warder.id)){this.advancePet(this.warder,1,"丹恒·腾荒星魂二");this.warder.dragonEmpowered=true;}
         }
         attacked=true;
       } else if(u===this.robin){
@@ -2498,18 +3470,20 @@ const Simulator = (() => {
           this.panels();
           attacked = this.simple(u, u.modes.Skill02, "skill");
         } else if (ult) {
-          this.setStatus(this.dahlia,"败谢", this.requiredParam(u, "Skill03", 1));
-          this.u.forEach((a) => this.implant(a.r.element, this.debuff.get("败谢")));
-          attacked = this.simple(u, s, kind);
+          const count=this.livingCount(),duration=this.requiredParam(u,"Skill03",1);
+          this.targets("all",()=>{
+            this.setStatus(u,"败谢",duration);
+            for(const ally of this.u)this.implant(ally.r.element,duration);
+            this.hit(u,kind,()=>this.damageBase([["攻击力",u.panel.atk],["终结技倍率",s.params[0]],["存活目标均分",1/count]]),s.name);
+            this.toughness(u,s.stance[1],kind);
+          });
+          attacked = true;
           applied = true;
         } else if(kind==="basic"){attacked=this.simple(u,s,kind);
         } else {
-          if (u.cfg.eid >= 4) this.setStatus(this.dahlia,"大丽花易伤", 2);
+          if (u.cfg.eid >= 4)this.targets("all",()=>this.setStatus(u,"大丽花易伤",this.rank(u,4,1)));
           const n = this.requiredParam(u, "SkillP01", 1)+(u.side==="Front"?this.rank(u,4,2):0);
-          for (let i = 0; i < n; i++) {
-            this.hit(u, "follow", ()=>(this.damageBase([["攻击力",u.panel.atk],["SkillP01 参数 1",this.p(u, "SkillP01", 0)]])), "大丽花追击");
-            this.toughness(u, 3, "follow");
-          }
+          this.dahliaFollow(u,n);
           u.energy += this.p(u, "Skill03", 3);
           if(u.side==="Front" && ++u.flowerFollows%2===0)this.sp=Math.min(this.spCap,this.sp+1);
           attacked = true;
@@ -2558,7 +3532,7 @@ const Simulator = (() => {
         if(!ult && tag!=="质性揭露" && this.weak.size>=this.p(u,"SkillP01",2)) this.cast(u,"质性揭露");
         attacked=true;
       } else if(u===this.boothill) {
-        if(ult){this.implant("Physical",s.params[2]);this.foeDist+=10000*s.params[1];}
+        if(ult){this.implant("Physical",s.params[2]);this.delayEnemy(10000*s.params[1]);}
         const enhanced=s===u.modes.Skill11;
         if(enhanced) {
           this.hit(u,"basic",()=>(this.damageBase([["攻击力",u.panel.atk],["技能参数",s.params[0]]])),s.name);
@@ -2572,7 +3546,7 @@ const Simulator = (() => {
         attacked=true;
       } else if(u===this.embers && u.side==="Front") {
         if(ult) {
-          u.transformed=true;u.extraLeft=this.p(u,"Skill03",3);this.advance(u,1,"白厄变身",u);u.ruin=this.p(u,"SkillP02",0);
+          u.transformed=true;u.extraLeft=this.p(u,"Skill03",3);this.advance(u,1,"白厄变身",u);u.ruin=this.p(u,"SkillP02",0)+(u.mazeRuin||0);u.mazeRuin=0;
           u.ownedPhysical=!this.weak.has("Physical");this.weak.add("Physical");
           this.prowlerDist=10000;
         } else if(u.transformed) {
@@ -2593,23 +3567,17 @@ const Simulator = (() => {
         for(let i=0;i<6;i++)this.hit(u,"follow",()=>(this.damageBase([["攻击力",u.panel.atk],["技能参数",p[1]]])),"恶报 · 弹射");
         this.hit(u,"follow",()=>(this.damageBase([["攻击力",u.panel.atk],["技能参数",p[3]]])),"恶报 · 末段");
         this.toughness(u,Math.max(0,...u.modes.SkillP01.stance),"follow");attacked=true;
+      } else if(u===this.yunli&&u.side==="Back"&&(ult||tag==="锋还追击")){
+        Support.yunliStrike(this,u,ult);attacked=true;
       } else if(u===this.tribbie) {
-        if(ult) {
-          u.fieldUntil=u.turns+this.p(u,"Skill03",u.side==="Back"?4:3);
-          this.tribbieUsed.clear();
-          this.rocket=Math.min(this.p(u,"SkillPC01",1),this.rocket+this.p(u,"SkillP01",1));
-          this.hit(u,"ult",()=>(this.damageBase([["生命上限",u.panel.hp],["Skill03 参数 1",this.p(u,"Skill03",0)]])),"缇宝 · 终结技");attacked=true;
-        } else if(kind==="follow") {
-          this.hit(u,"follow",()=>(this.damageBase([["生命上限",u.panel.hp],["SkillP01 参数 1",this.p(u,"SkillP01",0)]])),"缇宝 · 追加攻击");
-          const p=u.modes.SkillPC01.params;
-          for(let i=0;i<Math.floor(this.rocket/p[2]);i++)this.hit(u,"follow",()=>(this.damageBase([["生命上限",u.panel.hp],["技能参数",p[3]]])),"火箭零件");
-          this.rocket=0;attacked=true;
+        if(ult || kind==="follow") {
+          Support.tribbieAttack(this,u,ult,LC);attacked=true;
         } else if(kind==="skill")u.oracleUntil=u.turns+this.p(u,"Skill02",1);
         else attacked=this.simple(u,s,kind);
       } else if(u===this.welt) {
         if(ult) {
           this.setStatus(this.welt,"失重",s.params[6]);this.weltDelayCount=0;
-          if(this.chance(u,s.params[2])) {this.setStatus(this.welt,"禁锢",1);this.foeDist+=10000*s.params[1];}
+          if(this.chance(u,s.params[2],"STAT_Confine")) {this.setStatus(this.welt,"禁锢",1);this.imprisonSlow=s.params[3];this.delayEnemy(10000*s.params[1]);}
         }
         const count=kind==="skill"?5:1;
         for(let i=0;i<count;i++) {
@@ -2621,6 +3589,8 @@ const Simulator = (() => {
         if(u.side==="Back" && kind==="skill")this.hit(u,kind,()=>(this.damageBase([["攻击力",u.panel.atk],["技能参数",s.params[0]],["技能参数",s.params[5]]])),"虚空断界 · 附加伤害");
         this.toughness(u,Math.max(0,...s.stance),kind);
         attacked=true;
+      } else if(u===this.blade && u.side==="Front"){
+        attacked=this.bladeAction(u,s,kind,tag);
       } else if(u===this.blade && u.side==="Back") {
         if(ult) {
           this.hit(u,kind,()=>(this.damageBase([["生命上限",u.panel.hp],["技能参数",s.params[0]+s.params[4]*Math.min(s.params[6],u.bladeLoss)]])),"大辟万死");
@@ -2630,7 +3600,7 @@ const Simulator = (() => {
           this.heal(u,u,u.panel.hp*this.p(u,"SkillP01",5));
         } else {
           const lost=Math.min(Math.max(0,u.hpFraction-1/u.panel.hp),this.p(u,"Skill11",0));
-          this.consumeHP(u,lost,u);u.bladeLoss+=lost;u.bladeCharge++;u.armorStacks=(u.armorStacks||0)+1;
+          this.consumeHP(u,lost,u);u.bladeLoss+=lost;u.bladeCharge++;
           this.hit(u,"basic",()=>(this.damageBase([["生命上限",u.panel.hp],["Skill11 参数 2",this.p(u,"Skill11",1)]])),"无间剑树");
           if(u.hpFraction<=.01){u.hpFraction=1;u.rebirth=(u.rebirth||0)+1;this.cast(u,"终结技",true);}
           if(u.bladeCharge>=this.p(u,"SkillP01",4)){u.bladeCharge=0;this.cast(u,"天赋追击");}
@@ -2643,43 +3613,53 @@ const Simulator = (() => {
         else {
           const lost=Math.min(Math.max(0,u.hpFraction-1/u.panel.hp),u.hpFraction*p[2]);
           this.consumeHP(u,lost,u);u.mydCharge=Math.min(200,u.mydCharge+lost*100*this.p(u,"SkillP01",5));
-          if(lost>0)u.armorStacks=(u.armorStacks||0)+1;
           if(u.mydCharge>=this.p(u,"Skill22",2)){u.mydCharge-=this.p(u,"Skill22",2);this.cast(u,"弑神登神");}
         }
         attacked=true;
       } else if(u===this.forge && u.side==="Back") {
-        const action=ult?u.modes.Skill31:u.modes.Skill02;
-        const p=action.params;
-        this.hit(u,kind,()=>(this.damageBase([["生命上限",u.panel.hp],["技能参数",p[0]]])),action.name);
-        if(!ult)for(let i=0;i<p[1];i++)this.hit(u,kind,()=>(this.damageBase([["生命上限",u.panel.hp],["技能参数",p[2]]])),action.name);
-        this.toughness(u,Math.max(0,...action.stance),kind);
+        const action=ult?u.modes.Skill31:u.modes.Skill02,p=action.params;
+        this.targets('all',()=>{
+          this.hit(u,kind,()=>scaled("生命上限",u.panel.hp,p[0]),action.name);
+          this.toughness(u,action.stance[1],kind);
+        });
+        if(!ult)for(let i=0;i<p[1];i++)this.withRandomLiving(this.enemies,()=>{
+          this.hit(u,kind,()=>scaled("生命上限",u.panel.hp,p[2]),action.name+' · 弹射 '+(i+1));
+          this.toughness(u,action.stance[0],kind);
+        });
         attacked=true;
       } else if (u===this.ranger) {
-        if(kind==="follow") {
-          const enhanced=tag==="强化追击";
-          const mult=this.p(u,"SkillP01",3);
-          this.hit(u,"follow",()=>(this.damageBase([["攻击力",u.panel.atk],["技能倍率",mult]])),"宿怨 · 追击");
-          if(enhanced) {
-            const enhancedHit=u.modes.Skill03;
-            for(let n=Math.floor(this.rangerGreed/enhancedHit.params[2]);n>0;n--)
-              this.hit(u,"follow",()=>(this.damageBase([["攻击力",u.panel.atk],["本段倍率",enhancedHit.params[3]]])),"婪酣 · 额外伤害");
-            const removed=this.rangerGreed-this.rangerGreed%enhancedHit.params[2];
-            this.rangerGreed-=removed;
-            if(u.cfg.eid>=2)this.rangerGreed+=Math.floor(removed*u.ranks.find(r=>r.n===2).params[0]);
-            this.hit(u,"follow",()=>(this.damageBase([["攻击力",u.panel.atk],["技能倍率",mult]])),"宿怨 · 强化追击末段");
-          }
-          this.rangerGreed=Math.min(this.p(u,"SkillP01",5),this.rangerGreed+this.p(u,"SkillP01",4));
-          this.rangerCollected=(this.rangerCollected||0)+this.p(u,"SkillP01",4);
-        } else {
-          this.hit(u,kind,()=>(this.damageBase([["攻击力",u.panel.atk],["技能参数",s.params[0]+(ult?0:s.params[2])]])),s.name);
-          this.rangerGreed=Math.min(this.p(u,"SkillP01",5),this.rangerGreed+this.p(u,"SkillP01",ult?9:8));
-          this.rangerCollected=(this.rangerCollected||0)+this.p(u,"SkillP01",ult?9:8);
-          if(ult) {
-            this.rangerCharge=Math.min(this.p(u,"SkillP01",1),this.rangerCharge+s.params[1]);
-            this.cast(u,"强化追击");
-          }
+        const talent=u.modes.SkillP01,enhanced=tag==='强化追击';
+        const strike=(label,ratio,split=1)=>this.hit(u,kind,()=>this.damageBase([['攻击力',u.panel.atk],['技能倍率',ratio],['分段',split]]),label);
+        if(kind==='follow'){
+          const mult=talent.params[3],q=u.modes.Skill03.params;
+          if(enhanced){
+            this.targets('all',()=>strike('宿怨 · 追击',mult));
+            let removed=0;
+            while(this.rangerGreed>=q[2] && (!this.enemies||this.enemies.some(e=>e.hp>0))){
+              this.rangerGreed-=q[2];removed+=q[2];
+              for(let i=0;i<2;i++)this.targets('all',()=>strike('婪酣 · 额外伤害',q[3],.5));
+            }
+            if(u.cfg.eid>=2)this.addGreed(Math.floor(removed*this.rank(u,2,0)),'星魂二');
+            for(const split of [.334,.333,.333])this.targets('all',()=>strike('宿怨 · 强化追击末段',mult,split));
+            this.targets('all',()=>this.toughness(u,talent.stance[1]*2,kind));
+          }else this.withBait(()=>{
+            for(let i=0;i<10;i++)strike('宿怨 · 追击',mult,.1);
+            this.toughness(u,talent.stance[0],kind);
+          });
+          this.addGreed(talent.params[4],'天赋追击');
+        }else if(ult){
+          for(let i=0;i<20;i++)this.targets('all',()=>strike(s.name,s.params[0],.05));
+          this.targets('all',()=>this.toughness(u,s.stance[1],kind));
+          this.addGreed(talent.params[9],'终结技');
+          this.rangerCharge=Math.min(talent.params[1],this.rangerCharge+s.params[1]);
+          this.cast(u,"强化追击");
+        }else{
+          this.bait=this.target;this.baitPhase=this.target?.phase;
+          for(const split of [.6,.4])strike(s.name,s.params[0],split);
+          strike(s.name+' · 饲饵',s.params[2]);
+          this.toughness(u,s.stance[0],kind);
+          this.addGreed(talent.params[8],'战技');
         }
-        this.toughness(u,Math.max(0,...(s?.stance||[])),kind);
         attacked=true;
       } else if (u===this.jade && kind==="follow") {
         this.hit(u,"follow",()=>(this.damageBase([["攻击力",u.panel.atk],["技能及状态倍率",this.p(u,"SkillP01",1)+(u.jadeEnhanced?this.p(u,"Skill03",1):0)]])),"剔烁之牙");
@@ -2702,19 +3682,32 @@ const Simulator = (() => {
         this.toughness(u,Math.max(0,...u.modes.Skill11.stance)*(master?1+this.p(u,"Skill02",4):1),kind);
         attacked=true;
       } else if (u === this.fly) {
-        s = ult ? u.modes.Skill32 : kind === "basic" ? u.modes.Skill11 : u.modes.Skill21;
         const mv = ult
           ? this.p(u, "Skill32", 1) + this.p(u, "Skill32", 0) * u.panel.be
           : kind === "basic"
             ? this.p(u, "Skill11", 0)
             : this.p(u, "Skill21", 0) +
               this.p(u, "Skill21", 4) * Math.min(this.requiredParam(u, "Skill21", 6), u.panel.be);
-        if (kind !== "basic") this.implant("Fire", 2);
-        const shave = (kind === "basic" ? 15 : 30) + Math.floor(u.panel.speed / this.requiredParam(u, "SkillPC01", 0));
+        const scope=ult?'all':kind==='basic'?'main':'blast';
+        const roster=this.enemies?.filter(e=>e.hp>0);
+        const struck=new Set();
+        if(this.enemies)this.heal(u,u,u.panel.hp*(ult?s.params[2]:kind==='basic'?s.params[1]:.25));
+        if(kind!=="basic")this.targets(scope,()=>this.implant("Fire",2));
+        const bonusStance=Math.floor(u.panel.speed/this.requiredParam(u,"SkillPC01",0))*this.requiredParam(u,"SkillPC01",1);
+        const attackStance=new Map();
         for (const frac of ult ? [0.4, 0.6] : [0.15, 0.15, 0.15, 0.15, 0.4]) {
-          this.hit(u, kind, ()=>(this.damageBase([["技能倍率",mv],["伤害占比",frac],["攻击力",u.panel.atk]])), s?.name || "完全燃烧");
-          this.toughness(u, shave * frac, kind);
+          this.targets(scope,main=>{
+            if(this.target)struck.add(this.target);
+            const ratio=!ult&&!main?s.params[1]+s.params[5]*Math.min(s.params[6],u.panel.be):mv;
+            this.hit(u,kind,()=>this.damageBase([["技能倍率",ratio],["伤害占比",frac],["攻击力",u.panel.atk]]),s?.name||"完全燃烧");
+            this.toughness(u,(s.stance[ult?1:main?0:2]+bonusStance)*frac,kind,false,0,attackStance);
+          },roster);
         }
+        this.targets(scope,()=>{
+          const effective=attackStance.get(this.target);
+          if(effective)this.superBreak(u,kind,effective);
+        },roster);
+        if(!ult && [...struck].some(e=>e.hp<=0))this.fireflyExtra(u,"强化普攻或战技 · 致命命中");
         if (!ult) u.energy += this.p(u, "SkillPC01", kind === "basic" ? 2 : 3);
         attacked = true;
       } else if (u === this.ach && ult) {
@@ -2731,13 +3724,14 @@ const Simulator = (() => {
           if (rm) {
             u.thunder = Math.min(trace[2] || 0, (u.turns < (u.thunderUntil || 0) ? u.thunder || 0 : 0) + 1);
             u.thunderUntil = u.turns + (trace[1] || 0);
-            this.hit(u, kind, ()=>(this.damageBase([["攻击力",u.panel.atk],["本段倍率",Math.min(p[4], p[1] * (1 + rm))]])), "集真赤", hitOpts);
+            this.targets("all",()=>this.hit(u, kind, ()=>(this.damageBase([["攻击力",u.panel.atk],["本段倍率",Math.min(p[4], p[1] * (1 + rm))]])), "集真赤", hitOpts));
           }
           left -= rm;
         }
-        this.hit(u, kind, ()=>(this.damageBase([["攻击力",u.panel.atk],["技能参数",p[2]]])), "黄泉返渡", hitOpts);
+        this.targets("all",()=>this.hit(u, kind, ()=>(this.damageBase([["攻击力",u.panel.atk],["技能参数",p[2]]])), "黄泉返渡", hitOpts));
         for (let j = 0; j < (trace[3] || 0); j++) this.hit(u, kind, ()=>(this.damageBase([["攻击力",u.panel.atk],["本段倍率",trace[4]]])), "雷心", hitOpts);
         this.toughness(u, 20 + 5 * Math.min(3, Math.ceil(knots / 3)), kind);
+        if(u.mazeKnots){this.charge+=u.mazeKnots;this.crimson+=u.mazeKnots;u.mazeKnots=0;}
         attacked = true;
       } else if (u === this.swan && u.side === "Back") {
         if (forced || kind === "follow") {
@@ -2772,7 +3766,7 @@ const Simulator = (() => {
       } else if (u === this.kafka) {
         attacked = this.simple(u, kind === "follow" ? u.modes.SkillP01 : s, kind);
         if (u.cfg.eid >= 1 && attacked) this.setStatus(this.kafka,"卡芙卡持续易伤", 2);
-        if ((kind === "follow" || ult) && this.chance(u, 1)) {
+        if ((kind === "follow" || ult) && this.chance(u, 1,"STAT_DOT_Electric")) {
           this.applyDot(
             u,
             "触电",
@@ -2792,7 +3786,7 @@ const Simulator = (() => {
       } else if (u === this.serv) {
         attacked = this.simple(u, s, kind);
         if (kind === "skill") {
-          if (this.chance(u, this.p(u, "Skill02", 2))) {
+          if (this.chance(u, this.p(u, "Skill02", 2),"STAT_DOT_Electric")) {
             this.applyDot(u, "触电", this.p(u, "Skill02", 4), "Thunder", 2);
             applied = true;
           }
@@ -2817,14 +3811,13 @@ const Simulator = (() => {
           this.hit(u, "skill", ()=>(this.damageBase([["攻击力",u.panel.atk],["SkillP01 参数 1",this.p(u, "SkillP01", 0)]])), "燃情和弦");
       } else if((u.aid===1306 || u.aid===1313) && (kind==="skill" || ult)){
         const v=this.supportTarget(u),p=s?.params||[];
-        if(u.aid===1306 && kind==="skill" && v){
-          v.sparkleCdEnd=(v.lc.finished||0)+p[2];v.sparkleCd=u.panel.cd*p[0]+p[1];
-          if(v!==u)this.advance(v,p[3],s.name,u);
-        }else if(u.aid===1306 && ult){
-          this.sparkleSp=Math.min(p[4],(this.sparkleSp||0)+Math.max(0,this.sp+p[1]-this.spCap));this.sp=Math.min(this.spCap,this.sp+p[1]);
-          if(u.coneId===23021){u.lc.sparks+=p[1];if(u.lc.sparks>=u.coneParams[3]){u.lc.sparks=0;u.lc.mask=(u.lc.finished||0)+u.coneParams[2];}}
+        if(u.aid===1313 && u.sundayTechnique && (kind==="skill" || ult) && v){
+          T.buff(v,"AllDamageTypeAddedRatio",this.p(u,"SkillMaze",0),this.p(u,"SkillMaze",1));u.sundayTechnique=false;
+        }
+        if(u===this.sparkle){
+          Support.sparkleAction(this,u,v,kind,LC);
         }else if(v && kind==="skill"){
-          if(v.r.path!=="Shaman"){this.advance(v,1,s.name,u);if(this.petDist.has(v.id))this.petDist.set(v.id,0);}
+          if(v.r.path!=="Shaman"){this.advance(v,1,s.name,u);if(this.petDist.has(v.id))this.advancePet(v,1,s.name);}
           v.sundayDmgEnd=(v.lc.finished||0)+p[2];v.sundayDmg=p[1]+(this.petDist.has(v.id)?p[3]:0);
           if(u.side==="Front" && this.blessed?.target===v && u.turns<this.blessed.until)this.sp=Math.min(this.spCap,this.sp+1);
         }else if(v && ult){
@@ -2853,7 +3846,7 @@ const Simulator = (() => {
           attacked = true;
         } else if (kind === "basic") attacked = this.simple(u, s, kind);
         else {
-          if (!this.petDist.has(u.id)) {this.petDist.set(u.id, 0);LC.summon(this,u);}
+          if (!this.petDist.has(u.id)) {this.advancePet(u,1,s.name);LC.summon(this,u);}
           if (ult) {
             this.darkTurns = this.p(u, "Skill03", 1);
             this.hit(
@@ -2866,7 +3859,7 @@ const Simulator = (() => {
           } else
             this.nightCharge +=
               this.p(u, "Skill02", 2) + this.p(u, "SkillP01", 0) + (this.darkTurns ? this.p(u, "Skill02", 4) : 0);
-          if (this.nightCharge >= this.p(u, "SkillP01", 5)) this.petDist.set(u.id, 0);
+          if (this.nightCharge >= this.p(u, "SkillP01", 5)) this.advancePet(u,1,"长夜月充能");
         }
       } else if (u.aid === 1408 && u.side === "Back") {
         const p = s.params;
@@ -2876,6 +3869,19 @@ const Simulator = (() => {
         this.hit(u, "basic", ()=>(this.damageBase([["攻击力",u.panel.atk],["技能参数",s.params[0] * 2 + s.params[2]]])), s.name);
         this.toughness(u, 20, "basic");
         attacked = true;
+      } else if(u===this.pam && ult){
+        const count=this.livingCount();
+        this.targets("all",()=>{
+          this.hit(u,kind,()=>scaled("攻击力",u.panel.atk,s.params[0]),s.name);
+          this.toughness(u,s.stance[1],kind);
+        });
+        const stored=this.pamStore;
+        const rate=this.p(u,"SkillP01",0)+sum(this.list(u,"353201"),g=>g.params[1]);
+        this.targets("all",()=>this.hit(u,"true",()=>this.damageBase([
+          ["有效非真实伤害记录",stored],["天赋与改件倍率",rate],["目标均分",1/count]
+        ]),"帕姆王记录释放"));
+        this.pamStore=0;
+        attacked=true;
       } else {
         attacked = this.simple(u, s, kind);
         if (u === this.gui && attacked && this.chance(u, this.requiredParam(u, "SkillPC01", 0))) {
@@ -2894,17 +3900,7 @@ const Simulator = (() => {
           );
           applied = true;
         }
-        if (u === this.pam && attacked) {
-          if (ult) {
-            this.hit(
-              u,
-              "true",
-              ()=>(this.damageBase([["记录伤害与木桩生命取低",Math.min(this.pamStore, this.o.hp)],["技能及状态倍率",this.p(u, "SkillP01", 0) + sum(this.list(u, "353201"), (g) => g.params[1])]])),
-              "帕姆王记录释放",
-            );
-            this.pamStore = 0;
-          } else this.setStatus(this.pam,"帕姆易伤", 2);
-        }
+        if(u===this.pam && attacked)this.targets("all",()=>this.setStatus(u,"帕姆易伤",s.params[2]));
       }
       if (kind === "basic") u.sinceBasic = 0;
       if (kind === "skill") u.flagSkills = (u.flagSkills || 0) + 1;
@@ -2915,12 +3911,13 @@ const Simulator = (() => {
             u.emblemUntil = this.t + g.params[1];
             for (const z of this.u) z.energy = Math.min(z.maxSP, z.energy + z.maxSP * g.params[0]);
           }
-        if (tag !== "永动机终结技")
+        if(u.perpetualReady)u.perpetualReady=false;
+        else
           for (const g of this.list(u, "0808")) {
             u.perpetual = (u.perpetual || 0) + 1;
             if (u.perpetual >= g.params[0]) {
               u.perpetual = 0;
-              this.cast(u, "永动机终结技", true);
+              this.fillUltimate(u,g.name,true);
             }
           }
       }
@@ -2933,9 +3930,9 @@ const Simulator = (() => {
       if (!pet && u === this.ling) {
         if (ult) {
           this.setStatus(this.ling,"醇醉", this.p(u, "Skill03", 4));
-          this.petDist.set(u.id, 0);
+          this.advancePet(u,1,s.name);
         } else if (kind === "skill")
-          this.petDist.set(u.id, Math.max(0, this.petDist.get(u.id) - 10000 * this.p(u, "Skill02", 3)));
+          this.advancePet(u,this.p(u,"Skill02",3),s.name);
       }
       if (!pet && u === this.topaz && ult) u.enhancedPet = this.p(u, "Skill03", 3);
       if (ult && u === this.huohuo)
@@ -2947,10 +3944,12 @@ const Simulator = (() => {
       if (
         ult &&
         this.levels[200902] &&
-        !this.energyActive &&
+        (this.energyActivations||0)<1+(this.strategies.get(240601)?.[1]||0) &&
         ++this.energyCount >= this.levels[200902].params[0]
       ) {
         this.energyActive = true;
+        this.energyActivations=(this.energyActivations||0)+1;this.energyCount=0;
+        this.row(null,'能量羁绊 · 第 '+this.energyActivations+' 次激活');
         let candidates = this.u.filter(
           (x) => (x.modes.Skill03 || x.modes.Skill32) && (this.levels[200902].n >= 6 || x.traits.has(200902)),
         );
@@ -2966,13 +3965,27 @@ const Simulator = (() => {
         if (u.coneId === 21007)
           for (const ally of this.u) LC.energy(ally,u.coneParams[1],true);
       }
-      if (!ult && ["skill", "basic"].includes(kind) && u !== this.fly && tag !== "开场结界")
+      if (!ult && ["skill", "basic"].includes(kind) && u !== this.fly && !(u===this.blade&&u.side==='Front') && !(this.ica&&u===this.hyacine) && tag !== "开场结界")
         if (u.side==="Back" || !specialResources.has(u.aid))
           u.energy += (u.side === "Back" && s?.sp ? s.sp : kind === "basic" ? 20 : 30) * u.panel.err;
+      if(u===this.sparkle&&kind==="basic")Support.sparkleAction(this,u,null,kind,LC);
       if (ult) for (const g of this.list(u, "010602")) this.sp = Math.min(this.spCap, this.sp + g.params[3]);
       if (ult && this.set(u, 110)) this.advance(u,.25,this.db.sets[110].name,u);
       if(this.native.size)F.after(this,u,kind,attacked,tag);
       if (attacked) {
+        if(this.ica&&u.side==='Front'&&this.hyacine.cfg.eid>=1){
+          const h=this.hyacine;
+          this.hyacineHeal(u,h.panel.hp*this.rank(h,1,1),'雨后晴空 · 星魂一');
+        }
+        u.affixMisfire=false;
+        if(this.affixes.has(4001) && (this.affixAttacks=(this.affixAttacks||0)+1)%this.affixes.get(4001)[0]===0)E.setDistance(this,this.target,0,'敌方词条 4001');
+        if(this.affixes.has(4003)&&u.energy<u.maxSP && (u.side==='Back'||!specialResources.has(u.aid)))u.energy=Math.max(0,u.energy-this.affixes.get(4003)[0]);
+        const l=this.lights.get(u.id);
+        if(l?.id===100204){this.lightFragile=Math.max(this.lightFragile||0,l.params[0]);this.debuff.set('脆弱',Infinity);}
+        if(u===this.stitched){
+          this.hit(u,"additional",()=>scaled("阿格莱雅攻击力",u.panel.atk,this.p(u,"SkillP01",0)),"间隙织线");
+          if(u.cfg.eid>=1)LC.energy(u,this.rank(u,1,1));
+        }
         if(this.cyrene?.poems.has(u.id) && u===this.hys){
           const p=this.cyrene.pet.SkillCY10.params;
           if(u.warmCurrent){LC.energy(u,p[3],true);u.warmCurrent=false;}
@@ -2993,36 +4006,37 @@ const Simulator = (() => {
           while((v.heatTriggers||0)<thresholds){v.heatTriggers=(v.heatTriggers||0)+1;this.joySkill(v,this.p(v,"SkillP01",4),"热意触发");v.upgradeJoy=true;}
         }
         if(u.aid===8009 && kind==="skill")this.addEcho(u,s.params[1]);
-        if(u===this.dragonPartner && this.petDist.has(this.warder.id))this.petDist.set(this.warder.id,Math.max(0,this.petDist.get(this.warder.id)-10000*this.p(this.warder,"Skill02",6)));
-        if(this.dahlia?.side==="Front" && this.dahlia.cfg.eid>=1 && !this.flowerShaved && this.weak.has(u.r.element)){
-          this.flowerShaved=true;this.toughness(u,cap(this.o.tough*this.rank(this.dahlia,1,0),this.rank(this.dahlia,1,1),this.rank(this.dahlia,1,2)),kind,true);
-        }
+        if(u===this.dragonPartner && this.petDist.has(this.warder.id))this.advancePet(this.warder,this.p(this.warder,"Skill02",6),"丹恒·腾荒战技");
+        if(this.dahlia?.cfg.eid>=1&&this.attackTargets)this.targets("all",()=>{
+          const owner=this.target||this;
+          if(!this.attackTargets.has(this.target)||owner.flowerShaved||this.teamShield||E.weaknessProtected(this.target,u.r.element))return;
+          owner.flowerShaved=true;
+          const points=cap(this.o.tough*this.rank(this.dahlia,1,0),this.rank(this.dahlia,1,1),this.rank(this.dahlia,1,2));
+          this.row(u,"大丽花星魂一 · 固定削韧 "+points,0,"stance",this.target?.name||"木桩");
+          this.toughness(u,points,kind,true,1);
+        });
         if(this.tune && (this.tune.side==="Front" || u.side==="Front"))
           this.addAtmosphere(1+(u.turns<(u.guestUntil||0)?this.p(this.tune,"Skill03",1):0));
         if(this.robin){
           const v=this.robin;
           LC.energy(v,this.p(v,"SkillP01",1)+this.rank(v,2,1));
-          LC.energy(v,this.p(v,"Skill03",7));
           if(this.concerto){
-            if(v.energy>=v.maxSP)this.songHaste+=this.p(v,"Skill03",6);
+            if(v.energy>=v.maxSP)this.songHaste=Math.min(this.songHaste+this.p(v,"Skill03",6),99*this.p(v,"Skill03",6));
+            else LC.energy(v,this.p(v,"Skill03",7));
             const cd=this.p(v,"Skill03",5)+(this.songHits<this.rank(v,6,0)?this.rank(v,6,1):0);
             this.songHits++;
             this.hit(v,"additional",()=>(scaled("知更鸟攻击力",v.panel.atk,this.p(v,"Skill03",3))),"协奏 · 物理附加伤害",{fixedCrit:this.p(v,"Skill03",4),fixedCD:cd,trigger:u.name});
           }
         }
+        if(this.tribbie)Support.afterAttack(this,u,kind,LC);
         if(this.xueyi && !(u===this.xueyi && kind==="follow")) {
           const v=this.xueyi,shaved=(u.shaved||0)-beforeShave;
           v.karma=(v.karma||0)+(u===v?Math.ceil(shaved/10):1+Number(shaved>0));
           if(v.karma>=this.p(v,"SkillP01",0)){v.karma=0;this.cast(v,"恶报追击",true);}
         }
-        if(this.tribbie) {
-          const v=this.tribbie;
-          this.rocket=Math.min(this.p(v,"SkillPC01",1),this.rocket+this.p(v,"SkillPC01",0));
-          if(v.turns<(v.fieldUntil||0))this.hit(v,"skill",()=>(this.damageBase([["生命上限",v.panel.hp],["Skill03 参数 3",this.p(v,"Skill03",2)]])),"缇宝结界附加伤害");
-        }
         if(this.welt && this.debuff.has("失重")){
           if((this.weltDelayCount||0)<this.p(this.welt,"Skill03",5)){
-            this.foeDist+=10000*this.p(this.welt,"Skill03",4);this.weltDelayCount=(this.weltDelayCount||0)+1;
+            this.delayEnemy(10000*this.p(this.welt,"Skill03",4));this.weltDelayCount=(this.weltDelayCount||0)+1;
           }
           if(this.welt.side==="Back"){
             u.weltStacks=Math.min(this.p(this.welt,"SkillP01",4),(u.turns<(u.weltUntil||0)?u.weltStacks:0)+1);
@@ -3032,7 +4046,7 @@ const Simulator = (() => {
         if(this.fugue?.side==="Back" && this.chance(this.fugue,this.p(this.fugue,"Skill02",2)))this.setStatus(this.fugue,"狐祈减防",this.p(this.fugue,"Skill02",4));
         if(this.forge && u===this.tempered) {
           const v=this.forge,base=this.p(v,"SkillPC01",2)+this.gearCount*this.p(v,"SkillPC01",3);
-          this.hit(v,"additional",()=>(this.damageBase([["千冶·刃生命上限",v.panel.hp],["淬刀倍率（基础 + 每件 × 队伍装备数）",base]])),"淬刀附加伤害",{element:u.r.element,trigger:u.name});
+          this.withRandomLiving(this.attackTargets,()=>this.hit(v,"additional",()=>(this.damageBase([["千冶·刃生命上限",v.panel.hp],["淬刀倍率（基础 + 每件 × 队伍装备数）",base]])),"淬刀附加伤害",{element:u.r.element,trigger:u.name}));
         }
         if(this.forge?.side==="Back") {
           const v=this.forge;
@@ -3042,8 +4056,7 @@ const Simulator = (() => {
             v.energy=Math.min(v.maxSP,v.energy+this.p(v,"SkillP01",1));this.cast(v,"千冶追击");
           }
         }
-        if(this.yunli?.side==="Back" && u!==this.yunli)
-          this.yunli.energy=Math.min(this.yunli.maxSP,this.yunli.energy+this.p(this.yunli,"Skill03",0));
+        if(this.yunli?.side==="Back" && u!==this.yunli)Support.yunliEnergy(this,u,LC);
         if(this.hanya && this.burden>0 && ["basic","skill","ult"].includes(kind)){
           u.burdenUntil=u.turns+this.p(this.hanya,"SkillP01",1);
           if(++this.burdenHits%2===0) {this.sp=Math.min(this.spCap,this.sp+this.p(this.hanya,"Skill02",5));this.burden--;}
@@ -3054,7 +4067,7 @@ const Simulator = (() => {
           this.feixiaoHalf%=2;
           if(u!==this.feixiao && !this.feixiao.feixiaoFollow) {this.feixiao.feixiaoFollow=true;this.cast(this.feixiao,"天赋追击");}
         }
-        if (this.ranger && u.side==="Front") {
+        if (this.ranger && u.side==="Front" && (!this.enemies||this.attackTargets.has(baitAtStart))) {
           const v=this.ranger;
           v.energy=Math.min(v.maxSP,v.energy+this.p(v,"SkillP01",6));
           if(this.rangerCharge>=1) {this.rangerCharge--;this.cast(v,"天赋追击");}
@@ -3077,7 +4090,7 @@ const Simulator = (() => {
         u.firstHit = true;
         if (this.weak.has("Fire")) u.turnLastFire = u.turns;
         if (this.topaz && !(pet && u === this.topaz) && (kind === "follow" || this.topaz.enhancedPet))
-          this.petDist.set(this.topaz.id, Math.max(0, this.petDist.get(this.topaz.id) - 5000));
+          this.advancePet(this.topaz,.5,"账账行动提前");
         if (u.coneId === 21015 && !this.debuff.has("攻陷") && this.chance(u, u.coneParams[0])) {
           this.ensnare = u.coneParams[1];
           this.setStatus(u,"攻陷", u.coneParams[2]);applied=true;
@@ -3103,14 +4116,38 @@ const Simulator = (() => {
         if (this.list(u, "0507").length && u.lastTrueTurn !== u.turns) {
           u.lastTrueTurn = u.turns;
           for (const g of this.list(u, "0507")) this.hit(u, "true", ()=>(this.damageBase([["木桩生命上限",this.o.hp],["装备倍率",g.params.at(-1)]])), "物质分解液");
+          const a=this.strategies.get(331801);
+          if(a)for(const g of this.list(u,"0507"))for(let i=0;i<a[2];i++)
+            this.hit(u,'true',()=>this.damageBase([['木桩生命上限',this.o.hp],['分解万物倍率',a[this.o.enemyType==='boss'?1:0]]]),'分解万物');
         }
       }
       this.statsDirty=true;
-      applied=LC.after(this,u,kind,attacked,applied,pet,natural,s);
-      this.coneActor=null;
+      if(this.enemies)E.pamEnd(this,u,kind,attacked,pet);
+      applied=LC.after(this,u,kind,attacked,applied,pet,natural,s,marked);
+      if(attacked&&this.set(u,132)&&(u===this.forge || u===this.ranger || applied&&LC.defDown(this)))
+        this.relicParty('forgeSetEnd',this.db.sets[132].rules[1].params[1],u,'助燃');
+      if(applied)this.deconstruct(u);
+      const actionLight=this.lights.get(u.id);
+      if(!pet && actionLight?.id===100206){
+        const targets=marked?[marked]:LC.singleSupport(s)?[this.supportTarget(u)]:/我方(?:前台)?全体/.test(s?.text||'')?this.u.filter(v=>v.side==='Front'):[];
+        for(const v of targets.filter(Boolean)){
+          (v.confidence??=new Map()).set(u.id,{end:(v.lc.finished||0)+actionLight.params[2],power:actionLight.params[0],reduce:actionLight.params[1]});
+        }
+      }
+      if(!pet && kind==='basic' && actionLight?.id===100306){
+        u.lightBasics=(u.lightBasics||0)+1;
+        if(tag!=='光环额外回合'){
+          u.lightCombo=(u.lightCombo||0)+actionLight.params[0];
+          if(I.draw(this)<u.lightCombo){u.lightCombo=0;this.cast(u,'光环额外回合');}
+        }
+      }
+      this.recoverLight(u);
+      this.afterTraits(u,attacked);
+      this.coneActor=null;this.attackTargets=null;
       if (this.dotVersion > beforeDot && this.thorn) {
         this.thornCount++;
         this.thornDist = Math.max(0, this.thornDist - 10000 * this.thorn[4]);
+        if(this.thorn[4]>0)this.turnOrder.distance("thorn",this.thornDist,"深红荆棘拉条");
       }
       if (applied) u.lastDebuff = u.turns;
       if (this.ach && !(u === this.ach && ult)) {
@@ -3140,9 +4177,17 @@ const Simulator = (() => {
           if(h.allyUlts>=this.p(h,"Skill52",8)-this.rank(h,1,0)){h.allyUlts=0;this.navigatorAssist(h,true);}
         }
         const light=this.lights.get(u.id);
+        if(light?.id===100900 && (u.extended||0)<light.params[1]){
+          u.extended=(u.extended||0)+1;
+          if(this.enemies){
+            if(this.fieldClock!=null){this.fieldClock+=light.params[0];this.o.av=Math.min(this.avLimit,this.fieldClock);}
+          }else if(this.invest.extendClock)this.o.av+=light.params[0];
+          this.row(u,'黑洞引力 · 倒计时延后 '+light.params[0]+' AV');
+        }
         if(u===this.hys && this.garden[503])LC.energy(u,this.garden[503][1],true);
         if(light?.id===100301)for(let i=0;i<light.params[0]+(u.finishedUlts||0);i++)
           this.hit(u,"follow",()=>(this.damageBase([["攻击力",u.panel.atk],["主角光环倍率",light.params[1]]])),"终结火铳",{element:"Fire",trigger:"终结技"});
+        if(u===this.tribbie&&u.cfg.eid>=6)this.cast(u,"星魂六 · 天赋追击");
         if(this.tribbie && u.side==="Front" && u!==this.tribbie && !this.tribbieUsed.has(u.id)){
           this.tribbieUsed.add(u.id);this.cast(this.tribbie,"天赋追击");
         }
@@ -3170,7 +4215,12 @@ const Simulator = (() => {
       if(natural){u.lc.finished=(u.lc.finished||0)+1;if(u.coneId===23031)u.lc.beam=Math.max(0,(u.lc.beam||0)-1);}
       if(natural && this.sparkleSp){const refill=Math.min(this.sparkleSp,this.spCap-this.sp);this.sp+=refill;this.sparkleSp-=refill;}
       if(!pet)u.lightActions=(u.lightActions||0)+1;
-      if(this.cloud && !pet && u.traits.has(100702))this.cloudDist=Math.max(0,this.cloudDist-10000*this.cloud[2]);
+      if(!pet && actionLight?.id===110301 && u.lightActions%actionLight.params[0]===0)this.advance(u,actionLight.params[1],'逐日',u);
+      if(!pet && u.traits.has(400102)&&u.traits.has(200102) && I.draw(this)<this.levels[400102].params[0])this.advance(u,1,'连携追击',u);
+      if(this.cloud && !pet && u.traits.has(100702) && this.cloud[2]>0){
+        this.cloudDist=Math.max(0,this.cloudDist-10000*this.cloud[2]);
+        this.turnOrder.distance("cloud",this.cloudDist,"五骁连携拉条");
+      }
       if(u===this.hanya) {
         if(kind==="skill") {this.burden=this.p(u,"Skill02",1);this.burdenHits=0;this.setStatus(this.hanya,"寒鸦易伤",this.p(u,"Skill02",4));}
         if(ult) for(const ally of this.u) {
@@ -3178,49 +4228,111 @@ const Simulator = (() => {
           ally.hanyaSpeed=(u.panel.speed-u.convertSpeed)*this.p(u,"Skill03",ally===this.u.find(v=>v.side==="Front")?0:3);
         }
       }
-      if(ult && u.aid===1214 && !this.foeLockedUntil)this.foeLockedUntil=this.t+this.p(u,"Skill03",3);
+      if(ult && u===this.xueyi && u.side==='Front')this.lockEnemies(u);
       this.check();
+    }
+    delayEnemy(distance){
+      if(!(this.t<this.foeLockedUntil)){
+        if(this.record&&this.target)E.op(this,this.target.name,'行动距离','行动延后',this.foeDist+' + '+distance,this.foeDist+distance);
+        this.foeDist+=distance;
+      }
+    }
+    lockEnemies(u){
+      // Skill03_Field follows the caster. OnListenCharacterCreate also locks new enemies.
+      const duration=this.p(u,"Skill03",3),limit=this.p(u,"Skill03",4);
+      if(!(duration>0) || this.t<this.foeLockedUntil || (u.locks||0)>=limit)return;
+      u.locks=(u.locks||0)+1;
+      this.foeLockedUntil=this.t+duration;
+      for(const e of this.enemies||[null]){
+        if(e && e.hp<=0)continue;
+        const dist=e?E.readState(this,e,'foeDist'):this.foeDist;
+        if(dist<=0)E.setDistance(this,e,10000,'枷锁灵柩 · 跳过待行动回合');
+      }
+      if(this.fieldSetup?.rule?.timer===62200 && this.fieldClock!=null){
+        this.fieldClock+=duration;
+        this.o.av=Math.min(this.avLimit,this.fieldClock);
+      }
+      this.row(u,'枷锁灵柩 · 第 '+u.locks+' 次，锁定 '+duration+' AV',0,'lock','敌方行动条与关卡倒计时暂停');
     }
     drain() {
       let n = 0;
-      while (this.pending.length) {
+      while (this.pending.length && !this.cutInSkip) {
         if (++n > 500) throw Error("同一行动值的触发队列未收敛。");
         const [u, t] = this.pending.shift();
-        this.resolve(u, t);
+        if(this.enemies){if(E.done(this)){this.pending.length=0;break;}E.focus(this);}
+        E.audit(this,t,u?.name||"羁绊",()=>this.resolve(u,t));
       }
     }
-    dummyAttack() {
-      const pattern = this.db.scenario.dummy[this.o.dummyAttack];
-      if (!pattern || this.t < (this.foeLockedUntil || 0)) return;
-      let targets = this.u.filter(u => u.side === "Front" && (!this.embers?.transformed || u===this.embers));
-      if (!targets.length) return;
-      if (this.o.dummyAttack === "single") {
+    pickDefender(targets){
         this.targetRng = (Math.imul(1664525, this.targetRng) + 1013904223) >>> 0;
-        const weight = u => this.db.numeric.growth[u.aid].values.BaseAggro*(1+([21009,23005].includes(u.coneId)?u.coneParams[0]:u.coneId===23030?u.coneParams[3]:0));
+        const weight = u => this.db.numeric.growth[u.aid].values.BaseAggro*(1+([21009,23005].includes(u.coneId)?u.coneParams[0]:u.coneId===23030?u.coneParams[3]:0)+((u.lc.finished||0)<u.mazeAggroEnd?u.mazeAggro:0)
+          +(u===this.counterKing?this.levels[200802].params[7]:0)+(u===this.blade&&u.turns<(u.hellUntil||0)?this.p(u,"Skill02",4):0));
         let draw = this.targetRng / 4294967296 * sum(targets, weight);
-        targets = [targets.find(u => (draw -= weight(u)) < 0) || targets.at(-1)];
-      }
+        return targets.find(u => (draw -= weight(u)) < 0) || targets.at(-1);
+    }
+    queueYunliCounter(attacker,name){Support.yunliCounter(this,attacker,LC,name);}
+    dummyAttack(actual=null) {
+      const pattern = actual?{base:actual.base,hitRatio:1}:this.db.scenario.dummy[this.o.dummyAttack];
+      if (!pattern || this.t < (this.foeLockedUntil || 0)) return;
+      let targets=actual?.targets||this.u.filter(u=>u.side==="Front" && (!this.embers?.transformed||u===this.embers));
+      if(!targets.length)return;
+      if(!actual && this.o.dummyAttack==="single")targets=[this.pickDefender(targets)];
       for (const u of targets) {
         u.hitsTaken++;
+        if(this.fuxuan){
+          const f=this.fuxuan,start=f.energy,gain=this.p(f,'Skill03',2);
+          LC.energy(f,gain);
+          this.row(f,'穷观万界 · 受击回能 +'+ +(f.energy-start).toFixed(4),0,'state',u.name);
+          if(this.record)this.logs.at(-1).ops=[[f.name,'能量','每名直接受击前台一次','min('+f.maxSP+', '+start+' + '+gain+' × '+f.panel.err+')',f.energy]];
+        }
+        if(this.affixes.has(2002) && this.canAct(u))u.dist+=10000*this.affixes.get(2002)[0];
+        if(this.affixes.has(4005))u.healPenaltyEnd=(u.lc.finished||0)+this.affixes.get(4005)[1];
+        if(u===this.counterKing){
+          const a=this.strategies.get(240801), stacks=a?Math.min(u.hitsTaken,a[2]):0;
+          const parts=[['关卡基础反击伤害',stageBasis(this.db,this.o).counter],['反伤倍率',this.levels[200802].params[4]+stacks*(a?.[1]||0)]];
+          this.hit(u,'additional',()=>this.damageBase(parts),'反击王 · 反伤',{trigger:actual?.skill||'木桩受击',nonlethal:true});
+        }
         if(this.native.size)F.struck(this,u);
         if(this.iceBlade)this.iceBlade.moonlight=Math.min(this.p(this.iceBlade,"SkillP01",3),this.iceBlade.moonlight+1);
         LC.struck(this,u);
-        u.armorStacks=(u.armorStacks||0)+1;
+        this.armorCharge(u,actual?this.enemyDamageAction:{});
+        if(u.side==='Front')for(const g of this.list(u,'200802')){
+          const p=g.params,now=u.lc.finished||0;
+          u.emblemStacks=Math.min(p[3],1+(now<(u.emblemEnd||0)?u.emblemStacks:0));
+          u.emblemEnd=now+p[2];u.emblemBonus=p[1]*u.emblemStacks;this.statsDirty=true;
+          this.advance(u,p[0],g.name,u);
+        }
         let gain = 0, fuel = 0;
+        const initial=u.energy;
         if (!specialResources.has(u.aid)) {
           const base = pattern.base * pattern.hitRatio + (u.aid === 1221 ? this.p(u, "SkillP01", 2) : 0);
-          gain = Math.max(0, Math.min(u.maxSP - u.energy, base * u.panel.err));
+          gain = u.energyLocked?0:Math.max(0, Math.min(u.maxSP - u.energy, base * u.panel.err));
           u.energy += gain;
           u.hitEnergy += gain;
         } else if (u.aid === 1408 && !u.transformed) {
           fuel = Math.min(1, Math.max(0, u.maxSP - u.energy));
           u.energy += fuel;
         }
-        this.row(u, "木桩受击 · " + (u.aid === 1408 ? "火种 +" + fuel : "能量 +" + +gain.toFixed(4)), 0, "", "首领木桩");
+        this.row(u, (actual?actual.skill:"木桩受击")+" · " + (u.aid === 1408 ? "火种 +" + fuel : "能量 +" + +gain.toFixed(4)), 0, "", actual?.actor||"首领木桩");
+        if(actual&&this.record){
+          const extra=u.aid===1221?this.p(u,'SkillP01',2):0;
+          const ops=[[u.name,'基础回能','各命中段回能倍率之和 × 技能回能','('+(actual.parts||[]).join(' + ')+') × '+actual.energy,pattern.base]];
+          const rule=specialResources.has(u.aid)?(u.aid===1408&&!u.transformed?'min('+u.maxSP+', '+initial+' + 1)':initial+' + 0（特殊资源）'):
+            u.energyLocked?initial+' + 0（能量锁定）':initial+' + max(0, min('+u.maxSP+' − '+initial+', ('+pattern.base+' + '+extra+') × '+u.panel.err+'))';
+          ops.push([u.name,'资源','受击回能 / 火种',rule,u.energy]);
+          Object.assign(this.logs.at(-1),{ops,changes:[[u.name,'资源',initial,u.energy]]});
+          this.enemyOps.push(...ops);
+        }
       }
-      if(this.yunli?.side==="Back")this.yunli.energy=Math.min(this.yunli.maxSP,this.yunli.energy+this.p(this.yunli,"Skill03",1));
+      if(!actual && this.yunli?.side==="Back")this.queueYunliCounter(null,"木桩受击");
     }
     enemy() {
+      if(this.enemies && this.affixes.has(4034))this.steamStacks=Math.min(this.affixes.get(4034)[1],(this.steamStacks||0)+1);
+      const frozen=this.debuff.has("秘技冻结");
+      if(frozen){
+        const u=this.frozenByMaze;
+        this.hit(u,"additional",()=>this.damageBase([["生命上限",u.panel.hp],["秘技冻结倍率",this.p(u,"SkillMaze",4)]]),"秘技冻结",{trigger:"敌方回合"});
+      }
       if (
         this.pepper &&
         this.pepper.turns < (this.pepper.fieldUntil || 0) &&
@@ -3246,6 +4358,7 @@ const Simulator = (() => {
         if (this.chance(this.swan, this.requiredParam(this.swan, "SkillPC01", 4))) this.memory++;
         if (this.swan.cfg.eid >= 4) this.advance(this.swan,.06,"黑天鹅星魂四",this.swan);
       }
+      if(this.target?.hp<=0){this.check();return;}
       for (const [k, s] of this.dot) if (--s.life < 1) this.dot.delete(k);
       for (const [k, t] of this.debuff) t > 1 ? this.debuff.set(k, t - 1) : this.debuff.delete(k);
       if (!this.debuff.has("脆弱")) {
@@ -3261,14 +4374,35 @@ const Simulator = (() => {
       }
       if (this.broken) {
         this.broken = false;
+        if(this.target)E.breakEvent?.(this,this.target,'OnEndBreak');
         this.extraBar=false;
         this.shield = this.o.tough;
         this.red = 0;
       }
+      if(this.target&&this.record)E.op(this,this.target.name,'行动距离','自然回合重设基础行程','10000 × 1',10000);
       this.enemyTurns++;
       this.weltDelayCount=0;
       this.foeDist = 10000;
-      this.dummyAttack();
+      if(this.enemyTurns===1 && this.affixes.has(2005))E.setDistance(this,this.target,Math.max(0,this.foeDist*(1-this.affixes.get(2005)[0])),'敌方首回合行动提前');
+      this.allEnemyTurns=(this.allEnemyTurns||0)+1;
+      if(this.affixes.has(4033)&&this.allEnemyTurns%this.affixes.get(4033)[0]===0)for(const u of this.u)u.affixMisfire=true;
+      if(!frozen){
+        if(this.enemies){
+          const extra=this.target.mods.has('OneMorePerTurn');
+          if(!this.deferredShieldBreak){
+            if(extra)this.target.mods.set('OneMore',{name:'OneMore',props:{},layers:1});
+            E.attack(this);
+            if(extra)this.target.mods.delete('OneMore');
+          }
+          if(extra && !this.cutInSkip && !this.deferredShieldBreak && this.target.hp>0 && this.target.mods.has('OneMorePerTurn')){
+            this.row(null,'同回合追加行动',0,'enemy','OneMorePerTurn',this.target.name);
+            E.attack(this);
+          }
+          E.endTurn?.(this,this.target);
+        }else this.dummyAttack();
+      }
+      if(this.deferredShieldBreak){this.deferredShieldBreak=false;E.shieldBreakTurn(this);}
+      if(!frozen && this.affixes.has(4032) && (this.enemies || this.o.dummyAttack!=='none'))this.punch=Math.max(0,this.punch-this.affixes.get(4032)[0]);
       this.check();
     }
     thorns() {
@@ -3282,7 +4416,7 @@ const Simulator = (() => {
         ["Fire", "灼烧"],
         ["Physical", "裂伤"],
       ]) {
-        if (!this.chance(null, par[6])) continue;
+        if (!this.chance(null, par[6],{Thunder:'STAT_DOT_Electric',Wind:'STAT_DOT_Poison',Fire:'STAT_DOT_Burn'}[el])) continue;
         const key = "thorn:" + el,
           stacks = el === "Wind" ? Math.min(5, (this.dot.get(key)?.stacks || 0) + 1) : 1;
         const base =
@@ -3313,7 +4447,6 @@ const Simulator = (() => {
         } else continue;
         for(let i=0;i<count && packet>0;i++){
           const name=this.db.scenario.investments.strategy[id].name;
-          this.strategyDmg+=packet;this.teamDmg+=packet;this.pamStore+=packet;
           this.row(null,name,packet,"strategy","首波开场","投资策略",-2);
           const limited=id===351901 && this.o.enemyType==="boss" && this.o.hp*a[2]<this.o.baseAttack*a[1];
           if(this.record)this.logs.at(-1).formula={factors:[limited?["木桩生命",this.o.hp]:["关卡基础攻击",this.o.baseAttack],
@@ -3327,19 +4460,43 @@ const Simulator = (() => {
       const hp = this.o.merchantHP ?? (rule.baseHP * rule.hpRatio);
       const packet = hp * this.levels[100602].params[6];
       for (let i = 1; i <= rule.hits; i++) {
-        this.laserDamage += packet;
-        this.sideDmg += packet;
-        this.teamDmg += packet;
-        this.row(null, "千星商会激光 · 第 " + i + " 段", packet, "true", "首波开场", "千星商会");
+        this.laserDamage+=this.row(null, "千星商会激光 · 第 " + i + " 段", packet, "true", "首波开场", "千星商会");
         if(this.record)this.logs.at(-1).formula={factors:[["商会生命基准",hp],["单段激光倍率",this.levels[100602].params[6]]]};
       }
     }
+    adjustSummonClock(u){if(this.enemies && this.affixes.has(4031))E.jump(this,this.affixes.get(4031)[0],u.name+' · 召唤忆灵');}
     run() {
+      if(this.enemies && this.affixes.has(4015)){
+        const ranked=[...this.u].sort((u,v)=>(u.stat.ExtraSpeedAddedRatio1||0)-(v.stat.ExtraSpeedAddedRatio1||0)),a=this.affixes.get(4015);
+        for(const u of ranked.slice(0,2))u.affixSpeedDelta=a[1];
+        for(const u of ranked.slice(-2))u.affixSpeedDelta=(u.affixSpeedDelta||0)-a[0];
+        this.panels();
+      }
+      if(this.enemies && this.affixes.has(4016))for(const u of this.u.filter(u=>u.side==='Front')){
+        this.skillRng=(Math.imul(1664525,this.skillRng)+1013904223)>>>0;
+        const a=this.affixes.get(4016),chance=a[0]*(1-(u.stat.StatusResistanceBase||0));
+        if(this.skillRng/4294967296<chance){u.dist+=10000*a[1];this.row(u,'入场控制 · 行动延后 '+Math.round(a[1]*100)+'%',0,'affix','敌方词条');}
+      }
+      if(this.enemies && this.layoutStats && this.fieldSetup.reward && ![105,119].includes(this.invest.portal)){
+        for(const e of this.enemies){
+          const before=e.hp;e.hp*=.01;
+          this.row(null,'战前压制 · 奖励节点扣除 99% 生命',0,'layout','优势布局',e.name);
+          if(this.record){
+            E.op(this,e.name,'生命','战前压制',before+' × (1 − 0.99)',e.hp);
+            Object.assign(this.logs.at(-1),{changes:[[e.name,'生命',before,e.hp]],ops:this.enemyOps.slice(-1)});
+          }
+        }
+      }
       if(this.native.size)F.open(this);
       this.merchantOpening();
+      if(this.enemies)E.flushPhases(this);
       this.strategyOpening();
+      if(this.enemies)E.flushPhases(this);
+      if(this.levels[100502])this.trainCrash();
       if(this.myd?.side==="Back")this.advance(this.myd,1,"万敌开场");
       LC.opening(this);
+      Support.openTribbie(this,LC);
+      Support.openYunli(this);
       for(const u of this.u)if(u.side==="Front"){
         const trace=Object.values(u.r.trial.talents||{}).find(t=>/战斗开始时[，。][^。]*?行动提前[0-9.]+%/.test(t.text));
         if(trace){const rate=Number(trace.text.match(/战斗开始时[，。][^。]*?行动提前([0-9.]+)%/)[1])/100;
@@ -3360,7 +4517,7 @@ const Simulator = (() => {
         for(const g of this.list(u,"201102"))for(const ally of this.u.filter(v=>v.side==="Front"))this.shieldAlly(u,ally,u.panel.def*g.params[0]);
         u.energy = Math.min(u.maxSP, u.energy + sum(u.gear, (g) => g.stats.ExtraInitSP || 0));
         if (this.list(u, "0808").length && (u.modes.Skill03 || u.modes.Skill32))
-          this.cast(u, "永动机终结技", true);
+          this.fillUltimate(u,'永动机',true);
         for (const g of this.list(u, "010302")) this.advance(u,g.params[2],g.name);
         if (this.set(u, 308) && u.panel.speed >= 120) this.advance(u,.4,this.db.sets[308].name);
         if (this.set(u, 329)) {
@@ -3380,17 +4537,25 @@ const Simulator = (() => {
       }
       if(this.embers?.side==="Front") this.embers.energy+=this.embers.r.trial.talents?.Point06?.params[1]||0;
       if (this.thorn) this.warn.add("荆棘按所选关卡基础攻击结算；中立事件的目标侧乘区与同帧顺序尚待实战校验");
+      this.applyingTechniques=true;
+      for(const v of [this.forge,this.ranger])if(v?.side==='Back'&&this.set(v,132))
+        this.relicParty('forgeSetEnd',this.db.sets[132].rules[1].params[1],v,'助燃');
+      T.opening(this,LC,F);
+      if(this.enemies)E.flushPhases(this);
+      this.applyingTechniques=false;
       this.check();
       this.drain();
       this.snapshot();
       let count = 0;
-      while (this.t < this.o.av + 1e-9) {
+      while (!this.cutInSkip && this.elapsed() < this.o.av + 1e-9 && !E.done(this)) {
+        if(this.enemies)E.focus(this);
+        const horizon=this.o.av-this.penalty;
         const canAct=u=>this.canAct(u);
         const speed=u=>this.actionSpeed(u);
         const due = this.u.map((u) => canAct(u)?u.dist / Math.max(0.01,speed(u)):Infinity);
         const rates = this.u.map((u) => sum(this.list(u, "0308"), (g) => g.params[3]));
         const energyDue = this.u.map((u, i) =>
-          rates[i] > 0 &&
+          !u.energyLocked && rates[i] > 0 &&
           (u.side==="Back" || !specialResources.has(u.aid)) &&
           u.maxSP > 5 &&
           u.energy < u.maxSP - 1e-8 &&
@@ -3401,33 +4566,42 @@ const Simulator = (() => {
         const pets = [...this.petDist].map(([id, dist]) => [this.u.find((v) => v.id === id), dist]);
         const prowler=this.embers && (this.embers.side==="Back" || this.embers.transformed) ? this.levels[300202].params : null;
         const prowlerSpeed=prowler?prowler[5]*(1+Math.floor(this.embers.history/prowler[6])*prowler[7]):0;
-        const enemySpeed=this.o.enemySpeed*Math.max(.01,1-LC.slow(this)-
-          (this.debuff.has("失重")?this.p(this.welt,"SkillP01",2):0)-
-          (this.debuff.has("禁锢")?this.p(this.welt,"Skill03",3):0)-
-          (this.debuff.has("虚数减速")?this.p(this.welt,"Skill02",2):0));
+        const locked=this.t<this.foeLockedUntil;
+        const enemySpeed=locked?0:this.o.enemySpeed*Math.max(.01,1-this.enemySlow());
+        const enemyClocks=this.enemies?E.clocks(this):null;
         const songSpeed=this.concerto?this.p(this.robin,"Skill03",1)*(1+this.songHaste):0;
-        const timers = [
-          ...due,
-          this.foeDist / enemySpeed,
-          this.thorn ? this.thornDist / this.thorn[0] : Infinity,
-          ...energyDue,
-          ...pets.map(([u, dist]) => dist / Math.max(0.01, this.petSpeed(u))),
-          this.o.ahaSpeed && this.u.some(v=>v.modes.Skill04||this.list(v,"200702").length)?this.ahaDist/this.o.ahaSpeed:Infinity,
-          this.fever?this.feverDist/this.tunePetParams()[8]:Infinity,
-          songSpeed?this.songDist/songSpeed:Infinity,
-          prowler?this.prowlerDist/prowlerSpeed:Infinity,
-          this.cloud?this.cloudDist/(this.cloud[4]||this.cloud[1]):Infinity,
-        ];
-        const ruleTime=I.nextTick(this), combatDelay=Math.min(...timers);
-        const ruleFirst=ruleTime<=this.o.av && ruleTime-this.t<=combatDelay;
-        const eventDelay=Math.max(0,ruleFirst?ruleTime-this.t:combatDelay);
-        const atHorizon=this.t+eventDelay>this.o.av+1e-9;
-        if(atHorizon && this.t===this.o.av && (!this.planner || this.endDecision))break;
-        const dt=Math.min(eventDelay,Math.max(0,this.o.av-this.t));
+        const events=[];
+        const offer=(kind,wait,clock,unit=null,beforeTurn=false)=>{
+          if(Number.isFinite(wait))events.push({kind,wait:Math.max(0,wait),clock,unit,beforeTurn});
+        };
+        if(locked)offer('unlock',this.foeLockedUntil-this.t,'unlock',null,true);
+        offer('rule',I.nextTick(this)-this.t,'rule',null,true);
+        energyDue.forEach((wait,i)=>offer('energy',wait,null,this.u[i],true));
+        if(this.fever)offer('fever',this.feverDist/this.tunePetParams()[8],'fever',null,true);
+        if(songSpeed)offer('song',this.songDist/songSpeed,'song',null,true);
+        const extra=this.turnOrder.extra[0];
+        if(extra)offer('extra',0,extra,extra.u);
+        if(this.ship)offer('ship',this.ship.dist/this.ship.speed,'ship');
+        due.forEach((wait,i)=>offer('ally',wait,this.u[i],this.u[i]));
+        if(enemyClocks){
+          offer('listener',E.listenerWait?.(this),'listener');
+          for(const {e,assist,wait} of enemyClocks)offer(assist?'assist':'enemy',wait,assist?e.assist:e,e);
+        }else if(!locked)offer('enemy',this.foeDist/enemySpeed,'dummy');
+        if(this.thorn)offer('thorn',this.thornDist/this.thorn[0],'thorn');
+        for(const [u,dist] of pets)offer('pet',dist/Math.max(.01,this.petSpeed(u)),'pet/'+u.id,u);
+        if(this.o.ahaSpeed && this.u.some(v=>v.modes.Skill04||this.list(v,"200702").length))offer('aha',this.ahaDist/this.o.ahaSpeed,'aha');
+        if(prowler)offer('prowler',this.prowlerDist/prowlerSpeed,'prowler');
+        if(this.cloud)offer('cloud',this.cloudDist/(this.cloud[4]||this.cloud[1]),'cloud');
+        const next=this.turnOrder.choose(events);
+        const eventDelay=next?.wait??Infinity;
+        const atHorizon=this.t+eventDelay>horizon+1e-9;
+        if(atHorizon && this.t===horizon && (!this.planner || this.endDecision))break;
+        const dt=Math.min(eventDelay,Math.max(0,horizon-this.t));
         if (++count > 12000) throw Error("行动过密，已达到单次可计算的事件数。请缩短观察窗口。");
-        const which = timers.indexOf(Math.min(...timers));
-        this.t = Math.min(this.o.av, this.t + dt);
-        this.foeDist = Math.max(0, this.foeDist - dt * enemySpeed);
+        if(dt>0)this.turnOrder.zero.clear();
+        this.t = Math.min(horizon, this.t + dt);
+        if(this.ship)this.ship.dist=Math.max(0,this.ship.dist-dt*this.ship.speed);
+        if(enemyClocks)E.advance(this,enemyClocks,dt);else this.foeDist = Math.max(0, this.foeDist - dt * enemySpeed);
         if (this.thorn) this.thornDist = Math.max(0, this.thornDist - dt * this.thorn[0]);
         for (const u of this.u) {
           if(canAct(u)) u.dist = Math.max(0, u.dist - dt * speed(u));
@@ -3440,66 +4614,122 @@ const Simulator = (() => {
         if(this.cloud)this.cloudDist=Math.max(0,this.cloudDist-dt*(this.cloud[4]||this.cloud[1]));
         for (const [u, dist] of pets) this.petDist.set(u.id, Math.max(0, dist - dt * this.petSpeed(u)));
         if(atHorizon){
-          this.t=this.o.av;
+          this.t=horizon;
           if(this.planner && !this.endDecision){this.endDecision=true;this.check();this.drain();this.snapshot();continue;}
           this.snapshot();break;
         }
-        if(ruleFirst){this.panels();this.check();this.drain();this.snapshot();continue;}
-        if (this.planner && this.lastPreAction!==this.t) {
-          this.lastPreAction=this.t;
+        if(!next.beforeTurn){
           this.check();
-          if(this.pending.length) { this.drain(); this.snapshot(); continue; }
+          if(this.pending.length){this.drain();this.snapshot();continue;}
         }
-        if (which < this.u.length) {
-          const u = this.u[which];
-          this.turnSerial++;u.dist = 10000;
-          this.cast(u, "自然");
-        } else if (which === this.u.length) {this.turnSerial++;this.enemy();}
-        else if (which === this.u.length + 1) this.thorns();
-        else if (which < 2 * this.u.length + 2) {
-          this.u[which - this.u.length - 2].energy = this.u[which - this.u.length - 2].maxSP;
-          this.check();
-        } else if(which===timers.length-1) {
-          this.cloudDist=10000;
-          for(const [element,ratio] of [["Imaginary",.15],["Thunder",.1],["Wind",.05],["Wind",.15],["Ice",.2],["Imaginary",.35]])
-            this.neutral(this.o.baseAttack*this.cloud[3]*ratio,"五骁连携",element,"羁绊行动",false,"五骁连携",[["关卡基础攻击",this.o.baseAttack],["连携倍率",this.cloud[3]],["本段权重",ratio]]);
-          this.cloudTurns++;this.panels();this.check();
-        } else if(which===timers.length-5) {
-          this.ahaDist=10000;this.turnSerial++;this.ahaTurn(this.punch,"自然阿哈时刻",true);this.panels();this.check();
-        } else if(which===timers.length-4) {
-          const u=this.tune, a=this.tunePetParams();this.turnSerial++;
-          this.atmosphere=Math.max(0,this.atmosphere-Math.max(a[5],Math.floor(this.atmosphere*a[9])));
-          this.feverDist=10000;LC.energy(u,this.rank(u,6,1),true);
-          if(!this.atmosphere){
-            this.fever=false;this.musicians=0;this.petDist.delete(u.id);LC.petLost(this,u);
-            this.advance(u,u.side==="Back"?a[11]:u.pet.SkillP04.params[0],"Fever 结束",u);
+        const {kind,unit}=next;
+        const lastPull=this.turnOrder.zero.get(next.clock);
+        if(!next.beforeTurn){
+          if(this.record && events.some(e=>e!==next && e.wait===next.wait && !e.beforeTurn)){
+            const actor=unit?.name||({aha:'阿哈',cloud:'五骁连携',ship:'仙舟舰队',thorn:'深红荆棘',listener:'月狂与召集狼群',enemy:'木桩',prowler:'盗火行者'})[kind]||kind;
+            this.row(kind==='ally'||kind==='pet'||kind==='extra'?unit:null,'同刻回合裁定 · '+(kind==='extra'?extra.tag:kind==='pet'?'召唤物回合':'开始回合'),0,'turnOrder',
+              lastPull?'最后拉至零位 #'+lastPull.sequence+' · '+lastPull.source:'同优先级就绪顺序',actor);
           }
-          this.row(u,"Fever 倒计时 · 剩余气氛 "+this.atmosphere);this.check();
-        } else if(which===timers.length-3) {
-          this.concerto=false;this.panels();this.advance(this.robin,1,"协奏结束",this.robin);
-          this.row(this.robin,"协奏倒计时结束");this.check();
-        } else if(which===timers.length-2) {
-          this.prowlerDist=10000;
-          this.hit(this.embers,"follow",()=>(this.damageBase([["攻击力",this.embers.panel.atk],["跨战斗层数倍率",prowler[8]+Math.floor(this.embers.history/prowler[9])*prowler[10]]])),"盗火行者",{trigger:"盗火行者行动"});
-        } else {
-          const [u] = pets[which - 2 * this.u.length - 2];
-          this.turnSerial++;this.petDist.set(u.id, 10000);
-          this.cast(u, "召唤物行动");
+          this.turnOrder.zero.delete(next.clock);
         }
+        if(kind==='unlock'){
+          this.foeLockedUntil=0;
+          this.row(this.xueyi,'枷锁灵柩 · 解除锁定',0,'unlock','敌方继续走条');
+          this.check();this.drain();this.snapshot();continue;
+        }
+        if(kind==='ship'){
+          this.ship.dist=10000;const store=this.shipStored||0;this.shipStored=0;
+          const n=this.enemies.filter(e=>e.hp>0).length;
+          E.audit(this,'星槎行动','仙舟舰队',()=>this.targets('all',()=>{
+            this.neutral(this.o.baseAttack*this.ship.rate,'星槎炮击','Fire','星槎行动',false,'仙舟舰队',[['关卡基础攻击',this.o.baseAttack],['星槎倍率',this.ship.rate]]);
+            const share=n?store*this.ship.share/n:0;
+            if(share && this.target.hp>0){
+              this.row(null,'星槎 · 分摊真实伤害',share,'true','星槎行动','仙舟舰队');
+              if(this.record)this.logs.at(-1).formula={factors:[['舰队累计记录',store],['转化倍率',this.ship.share],['存活目标均分',1/n]]};
+            }
+          }));this.drain();this.snapshot();continue;
+        }
+        if(kind==='rule'){
+          E.audit(this,'定时效果结算','投资策略',()=>{
+            if(this.t===this.nextFast)this.grantFast();
+            if(this.t===this.nextTrain)this.trainCrash();
+          });
+          this.panels();this.check();this.drain();this.snapshot();continue;
+        }
+        const event=()=>{
+          if (kind==='ally') {
+            const u=unit;
+            this.turnSerial++;if(this.enemies)E.tickMods(u,this);u.dist = 10000;
+            if(!this.enemies || E.alliedStart(this,u))this.cast(u, "自然");
+          } else if(kind==='extra'){
+            this.turnOrder.extra.shift();this.turnSerial++;
+            if(extra.tag==='德谬歌额外回合'){this.cyrenePet(extra.automatic);this.check();}
+            else this.resolve(unit,extra.tag);
+          } else if (kind==='enemy'||kind==='assist') {this.turnSerial++;
+            if(unit){
+              this.lastAllyActor=null;E.bind(this,unit);
+              if(kind==='assist')E.audit(this,'场地行动',unit.name,()=>E.pamAssist(this,unit));
+              else{
+                this.enemyTurnOwner=unit;
+                E.audit(this,'敌方回合',unit.name,()=>{unit.turnStarts++;E.tickMods(unit,this);this.enemy();});
+                this.enemyTurnOwner=null;
+              }
+              E.focus(this);
+            }
+            else this.enemy();}
+          else if(kind==='listener'){this.turnSerial++;E.audit(this,'狼群场地行动','月狂与召集狼群',()=>E.listenerTick(this));E.focus(this);}
+          else if (kind==='thorn') this.thorns();
+          else if (kind==='energy') {
+            unit.energy=unit.maxSP;
+            this.check();
+          } else if(kind==='cloud') {
+            this.cloudDist=10000;
+            for(const [element,ratio] of [["Imaginary",.15],["Thunder",.1],["Wind",.05],["Wind",.15],["Ice",.2],["Imaginary",.35]])
+              this.neutral(this.o.baseAttack*this.cloud[3]*ratio,"五骁连携",element,"羁绊行动",false,"五骁连携",[["关卡基础攻击",this.o.baseAttack],["连携倍率",this.cloud[3]],["本段权重",ratio]]);
+            this.cloudTurns++;this.panels();this.check();
+          } else if(kind==='aha') {
+            this.ahaDist=10000;this.turnSerial++;this.ahaTurn(this.punch,"自然阿哈时刻",true);this.panels();this.check();
+          } else if(kind==='fever') {
+            const u=this.tune, a=this.tunePetParams();this.turnSerial++;
+            this.atmosphere=Math.max(0,this.atmosphere-Math.max(a[5],Math.floor(this.atmosphere*a[9])));
+            this.feverDist=10000;LC.energy(u,this.rank(u,6,1),true);
+            if(!this.atmosphere){
+              this.fever=false;this.musicians=0;this.petDist.delete(u.id);LC.petLost(this,u);
+              this.advance(u,u.side==="Back"?a[11]:u.pet.SkillP04.params[0],"Fever 结束",u);
+            }
+            this.row(u,"Fever 倒计时 · 剩余气氛 "+this.atmosphere);this.check();
+          } else if(kind==='song') {
+            this.concerto=false;this.panels();this.advance(this.robin,1,"协奏结束",this.robin);
+            this.row(this.robin,"协奏倒计时结束");this.check();
+          } else if(kind==='prowler') {
+            this.prowlerDist=10000;
+            this.hit(this.embers,"follow",()=>(this.damageBase([["攻击力",this.embers.panel.atk],["跨战斗层数倍率",prowler[8]+Math.floor(this.embers.history/prowler[9])*prowler[10]]])),"盗火行者",{trigger:"盗火行者行动"});
+          } else {
+            const u=unit;
+            this.turnSerial++;this.petDist.set(u.id, 10000);
+            this.cast(u, "召唤物行动");
+          }
+        };
+        if(this.enemies && kind!=='enemy' && kind!=='assist' && kind!=='listener'){
+          const label=kind==='extra'?extra.tag:({ally:'自然回合开始',energy:'能量就绪',thorn:'深红荆棘',cloud:'五骁连携',prowler:'盗火行者',song:'协奏',fever:'晴空乐手',aha:'阿哈',pet:'召唤物走条'})[kind];
+          E.audit(this,label,unit?.name||label,event);
+        }else event();
         this.drain();
         this.snapshot();
       }
-      if(!this.record)return {total:this.teamDmg};
+      if(!this.record)return {total:this.teamDmg,clearAV:this.enemies && E.done(this)?this.elapsed():Infinity};
+      if(this.enemies)E.remember(this,E.done(this)?'战斗结束':'观察终点');
       return {
-        line: this.line,
-        logs: this.logs,
-        units: this.u.map((u) => ({ id: u.id,side:u.side,summoned:!!u.summoned, notes: [...u.notes], casts: u.casts })),
+        activeAffixes:[...this.affixes.keys()],skips:this.skips||[],victory:this.enemies?E.done(this):null,enemyMode:this.enemies?'encounter':'dummy',
+        line: this.line, phaseEvents:this.phaseEvents||[],difficultyReport:this.difficultyReport,fieldClock:this.fieldClock,
+        logs: this.logs,enemySources:this.enemySources,enemyHistory:this.enemyHistory,
+        units: this.u.map((u) => ({ id: u.id,side:u.side,summoned:!!u.summoned,star:u.cfg.star,eid:u.cfg.eid,gear:[...u.cfg.gear],mod:u.cfg.mod,notes: [...u.notes], casts: u.casts })),
         warnings: [...this.warn],
         merchant:this.levels[100602]?{stars:this.threeStarMerchants,luck:this.merchantLuck,laser:this.laserDamage}:null,
         traitStats:{tempered:this.tempered?.id||0,traveler:this.traveler,cap:this.teamCap,gearCount:this.gearCount,fleet:this.fleetBonus,
           gardenTeam:this.gardenTeam,gardenStars:this.gardenStars,
-          scriptTeam:this.scriptTeam,scriptOwners:this.scriptOwners,
-          counterKing:this.counterKing?.id,counterSupports:this.counterSupports,bandDotLuck:this.bandDotLuck},
+          scriptTeam:this.scriptTeam,scriptOwners:this.scriptOwners,scriptGear:this.scriptGear,menuTemplate:this.menuTemplate,
+          counterKing:this.counterKing?.id,counterSupports:this.counterSupports,counterIgnore:this.counterIgnore,tauntCount:this.tauntCount||0,counterCharge:this.counterCharge,koCount:this.koCount||0,bandDotLuck:this.bandDotLuck},
         dancers:this.dream?this.dancers.map(u=>u.id):[],
         traits: Object.entries(this.counts).map(([id, n]) => ({ id: +id, n, tier: this.levels[id]?.n || 0, members:this.u.filter(u=>u.traits.has(+id)).map(u=>u.id) })),
         total: this.teamDmg,
@@ -3511,7 +4741,8 @@ const Simulator = (() => {
     // exactly one decision, so exhausting the frontier proves the discrete optimum.
     let best=new Battle(db,team,settings,opts).run();
     const immediate=best.total, frontier=[{prefix:[],score:immediate}];
-    let trials=0, generated=1, winningPath=null,bestTotal=immediate;
+    const immediateClear=best.victory?best.line.at(-1).t:Infinity;
+    let trials=0, generated=1, winningPath=null,bestTotal=immediate,bestClear=immediateClear;
     while(frontier.length && trials<budget) {
       const {prefix}=frontier.shift(), trace=[];
       const planner={choose(ready,t) {
@@ -3523,7 +4754,11 @@ const Simulator = (() => {
       const r=new Battle(db,team,settings,opts,planner,false).run();
       trials++;
       const path=trace.map(c=>c.choice);
-      if(r.total>bestTotal){bestTotal=r.total;winningPath=path;}
+      // Equivalent effective damage at the HP cap can differ only by packet summation order.
+      const tolerance=32*Number.EPSILON*Math.max(1,r.total,bestTotal);
+      if(r.total-bestTotal>tolerance || (Math.abs(r.total-bestTotal)<=tolerance && r.clearAV<bestClear-1e-9)){
+        bestTotal=r.total;bestClear=r.clearAV;winningPath=path;
+      }
       for(let i=prefix.length;i<trace.length;i++) {
         for(const choice of [0,...trace[i].ready]) {
           if(choice===path[i]) continue;
@@ -3538,9 +4773,9 @@ const Simulator = (() => {
     if(winningPath){
       let cursor=0;
       best=new Battle(db,team,settings,opts,{choose(ready){const id=winningPath[cursor++];if(id!==0 && !ready.includes(id))throw Error("终结技重放时序不一致");return id;}}).run();
-      if(best.total!==bestTotal)throw Error("终结技重放伤害不一致");
+      if(best.total!==bestTotal || (best.victory?best.line.at(-1).t:Infinity)!==bestClear)throw Error("终结技重放结果不一致");
     }
-    best.search={immediate,trials,complete:trials===generated,generated};
+    best.search={immediate,immediateClear,trials,complete:trials===generated,generated};
     return best;
   }
   function run(db, team, settings, opts = {}) {

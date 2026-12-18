@@ -35,6 +35,7 @@ def attach(pw,exe,profile):
                     context=browser.contexts[0]
                     page=context.pages[0] if context.pages else context.wait_for_event("page",timeout=3000)
                     page.wait_for_selector("#add",timeout=10000)
+                    page.wait_for_function("document.readyState==='complete' && typeof state !== 'undefined' && typeof results !== 'undefined'",timeout=12000)
                     return proc,browser,page
                 except Exception as err: last=err
             time.sleep(.15)
@@ -46,6 +47,7 @@ import sys,zipfile,hashlib
 from playwright.sync_api import expect
 parser=argparse.ArgumentParser(description="Verify the packaged public EXE in a fresh WebView2 profile.")
 parser.add_argument("archive",type=Path)
+parser.add_argument("--checklist",type=Path,help="Save the clean Markdown checklist exported by the EXE")
 args=parser.parse_args()
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp,sync_playwright() as pw:
  path=Path(tmp);arc=args.archive.resolve();assert hashlib.sha256(arc.read_bytes()).hexdigest()==Path(str(arc)+'.sha256').read_text().split()[0]
@@ -58,17 +60,29 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp,sync_playwri
   assert page.url=='https://app.gridfight.example/index.html'
   page.context.set_offline(True)
   assert page.locator('#preset').count()==0 and page.evaluate('state.team.length')==0
+  assert page.evaluate('state.options.enemyMode')=='encounter'
+  assert page.evaluate("Object.keys(DB.encounters.monsters).length")==241
+  page.click('nav [data-tab="releaseNotes"]')
+  expect(page.locator("#notesTitle")).to_contain_text("v0.3.0")
+  assert page.locator(".notes-paper h3").count()==6
+  expect(page.locator("#releaseNotes")).to_contain_text("35 AV")
+  assert not page.locator("#simulation").is_visible()
+  page.click('[data-jump="note6"]')
+  expect(page.locator("#note6")).to_be_in_viewport()
+  page.click('.notes-end [data-jump="simulation"]')
+  expect(page.locator("#simulation")).to_be_visible()
   credit=page.locator("footer.project-watermark")
   expect(credit).to_have_text("lloggg")
   assert credit.evaluate("el=>getComputedStyle(el).position==='static' && getComputedStyle(el).textAlign==='right'")
   cal=page.locator('[data-tab="calibration"]');cal.click()
   items=page.evaluate('JSON.parse(document.querySelector("#calibrationData").textContent)')
-  assert len(items)==len({x['id'] for x in items})
+  assert len(items)==len({x['id'] for x in items})==1647
   assert all(x['ask'] and x['current'] for x in items)
   page.click('#calNext');assert page.locator('#calPage').inner_text().startswith('2 /')
   page.select_option('#calLevel','2');page.fill('#calSearch','淬刀');expect(page.locator('#calDetail h3')).to_contain_text('千冶')
   page.click('#calBook')
   book=page.frame_locator('#handbookFrame');expect(book.locator('#page')).to_contain_text('淬刀')
+  assert book.locator('#bookData').evaluate("el=>JSON.parse(el.textContent).entries.length")==999
   assert book.locator('figure img').first.evaluate('i=>i.complete && i.naturalWidth>0')
   page.click('#closeHandbook')
   def export(button,dest):
@@ -76,6 +90,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp,sync_playwri
    d.value.save_as(dest)
   export('#calMarkdown',path/'checklist.md')
   md=(path/'checklist.md').read_text(encoding='utf8');assert md.count('\n## ')==len(items)
+  if args.checklist:shutil.copyfile(path/'checklist.md',args.checklist)
   page.fill('[data-answer="observed"]','并列目标 B，42 AV');page.fill('[data-answer="evidence"]','录像 00:42');
   page.select_option('[data-answer="status"]','待复核')
   export('#calExport',path/'answers.json');data=json.loads((path/'answers.json').read_bytes());assert len(data['records'])==1
@@ -85,6 +100,16 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp,sync_playwri
   for uid in [130702,132102,130802]:
    page.click('#add');page.click(f'[data-choose="{uid}"]')
   assert page.evaluate('results[0].total')>0 and not page.locator('#conditions #dance0').count()
+  page.select_option('#enemyCount','3')
+  assert page.locator('#enemyForm .enemy-card').count()==3
+  assert page.evaluate('results[0].line.at(-1).enemies.length>=3 && results[0].total>0')
+  page.select_option('#enemyMode','dummy')
+  assert page.evaluate('results[0].enemyMode==="dummy" && results[0].total>0')
+  page.select_option('#enemyMode','encounter')
+  total=page.evaluate('results[0].total')
+  page.click('nav [data-tab="releaseNotes"]')
+  page.click('nav [data-tab="simulation"]')
+  assert page.evaluate('results[0].total')==total and total>0
   page.click('[data-trait="101002"]');page.select_option('#dance0','132102');assert page.evaluate('state.builds[0].cfg.dancers[0]')==132102;page.click('#closeTrait')
   assert not errors,errors
  finally:stop(proc)
@@ -95,6 +120,12 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp,sync_playwri
   page.on('dialog',lambda d:d.accept());page.locator('#calFile').set_input_files(dict(name='ok.json',mimeType='application/json',buffer=json.dumps(data).encode()))
   expect(page.locator('[data-answer="observed"]')).to_have_value('追加实测 45 AV')
   page.fill('#calSearch','queue-order');expect(page.locator('[data-answer="observed"]')).to_have_value('同帧')
+  data['records']={'gear-35030506':{'status':'采集中','observed':'旧版核验值'}}
+  page.locator('#calFile').set_input_files(dict(name='archive.json',mimeType='application/json',buffer=json.dumps(data).encode()))
+  page.fill('#calSearch','');page.select_option('#calGroup','v0.2.0 归档')
+  expect(page.locator('[data-answer="observed"]')).to_have_value('旧版核验值')
+  export('#calExport',path/'merged.json')
+  assert len(json.loads((path/'merged.json').read_bytes())['records'])==3
   assert page.evaluate('state.team.length')==3
  finally:stop(proc)
  print('PASS: actual public ZIP and isolated EXE offline; catalog',len(items),'entries; article, filters, Markdown, JSON merge/rejection, persistence, combat and dancers.')

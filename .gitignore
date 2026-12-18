@@ -3,6 +3,7 @@ __pycache__/
 .venv/
 /dist/
 /入画奇航配队计算器.html
+/入画奇航4.7机制核验手册.html
 *.exe
 *.nupkg
 *.zip

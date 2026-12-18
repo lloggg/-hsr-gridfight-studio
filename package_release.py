@@ -12,6 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 EXE = "入画奇航配队计算器.exe"
 PLAYER_FILES = {
+    "CHANGELOG.md": "更新公告.md",
     "licenses/CurrencyWarsKit-LICENSE.txt": "licenses/CurrencyWarsKit-LICENSE.txt",
     "使用说明.txt": "使用说明.txt",
     "THIRD_PARTY.md": "THIRD_PARTY.md",

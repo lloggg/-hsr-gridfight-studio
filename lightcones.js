@@ -10,7 +10,7 @@ const LightCones = (() => {
     21064:"欢愉技易伤待接入完整阿哈时刻。",21065:"欢愉技叠层待接入完整阿哈时刻。",21066:"欢愉技无视防御待接入完整阿哈时刻。",
     22001:"战技后的治疗量待校准。",22003:"实际损血、治疗和暴伤刷新待校准。",23002:"受击增伤已计，实际回复待校准。",
     23003:"友方终结技按本季技能目标识别，下一行动按角色自然回合判定。",
-    23009:"受击已计，特殊角色主动扣血分支待校准。",23011:"持续增伤依赖完整扣血与波次治疗事件。",23012:"未逐段抽样非暴击。",
+    23009:"受击、主动耗血与治疗转耗血已接入，多段攻击中的失效时点仍待核验。",23011:"持续增伤依赖完整扣血与波次治疗事件。",23012:"未逐段抽样非暴击。",
     23013:"记录实际治疗量及转化附伤待校准。",23014:"队友受击及接入生命消耗事件的技能可叠月蚀。",
     23017:"已计终结技触发的最低生命比例治疗及叠攻，其他角色的主动治疗覆盖仍有限。",23021:"已计开场及普攻回点，特殊技能的回点待校准。",23023:"追击易伤及已接入授盾事件的暴伤已计。",
     23039:"本次消耗按模型当前生命结算。木桩普攻仅触发受击回能。",23040:"忆灵消失拉条已计，实际损血给的无视防御待校准。",
@@ -59,7 +59,7 @@ const LightCones = (() => {
     for(const u of b.coneUsers){const p=u.coneParams;
       switch(u.coneId){
         case 20008: for(const v of b.u)energy(v,p[0],true);break;
-        case 20021: if(petPresent(b,u)) summon(b,u);break;
+        case 20021: if(petPresent(b,u)) summon(b,u,false);break;
         case 21013: energy(u,p[1],true);break;
         case 23033: energy(u,p[1],true);break;
         case 23038: energy(u,p[4]);break;
@@ -161,7 +161,7 @@ const LightCones = (() => {
   }
   function slow(b){return b.debuff.has("溃败")?(b.coneMarks["溃败"].slow||0):0;}
   const slowed=b=>["失重","禁锢","虚数减速","溃败"].some(k=>b.debuff.has(k));
-  const defDown=b=>b.debuff.has("攻陷") || b.debuff.has("天鹅减防") || b.debuff.has("狐祈减防") || b.debuff.has("败谢") || b.debuff.has("失重") || b.zone>0 || targets(b,"").def>0;
+  const defDown=b=>!!b.ranger || b.forge?.side==='Back' || b.debuff.has("攻陷") || b.debuff.has("天鹅减防") || b.debuff.has("狐祈减防") || b.debuff.has("败谢") || b.debuff.has("失重") || b.zone>0 || targets(b,"").def>0;
   function damage(b,u,kind,element,neg) {
     const id=u.coneId,p=u.coneParams,q=u.panel,l=u.lc, target=targets(b,kind);
     let {def,vul,cd}=target,bonus=0,crit=0,breakBonus=0;
@@ -226,7 +226,12 @@ const LightCones = (() => {
       def+=Math.max(...b.coneUsers.filter(v=>v.coneId===23049 && v.lc.night).map(v=>v.coneParams[1]));
     return {def,vul,bonus,crit,cd,breakBonus};
   }
-  function summon(b,u) {
+  function summon(b,u,created=true) {
+    if(created && u.r.path==="Memory")b.adjustSummonClock?.(u);
+    if(created && u.aid===1407)u.dragonSummons=(u.dragonSummons||0)+1;
+    if(created && u.r.path==="Memory" && b.lights?.get(u.id)?.id===100304){
+      u.lightSummons=(u.lightSummons||0)+1;b.statsDirty=true;b.row(u,"追忆回唤者 · 召唤 "+u.lightSummons+" 次");
+    }
     if(u.coneId===20021 && !u.lc.summoned){u.lc.summoned=true;b.sp=Math.min(b.spCap,b.sp+u.coneParams[0]);energy(u,u.coneParams[1]);}
   }
   function petLost(b,u){
@@ -278,9 +283,9 @@ const LightCones = (() => {
     if(id===23024){mark(b,"泡影",1,{});l.applied=true;}
     if(id===23041){mark(b,"星蚀",p[3],{def:p[1]});l.applied=true;}
   }
-  function after(b,u,kind,attacked,applied,pet,natural,skill) {
+  function after(b,u,kind,attacked,applied,pet,natural,skill,openingTarget) {
     const id=u.coneId,l=u.lc,p=u.coneParams;
-    const target=!pet && ["skill","ult"].includes(kind) && singleSupport(skill)?b.supportTarget(u):null;
+    const target=openingTarget||(!pet && ["skill","ult"].includes(kind) && singleSupport(skill)?b.supportTarget(u):null);
     if(!pet && kind==="ult")for(const healer of b.coneUsers)if(healer.coneId===23017){
       const patients=b.u.filter(v=>v.side==="Front").sort((a,c)=>(a.hpFraction??1)-(c.hpFraction??1));
       const patient=patients[0];if(patient)b.heal(healer,patient,patient.panel.hp*healer.coneParams[1]);
@@ -410,6 +415,6 @@ const LightCones = (() => {
       }
     }
   }
-  return {limits,lostHP,healed,shielded,init,opening,stats,targets,slow,damage,before,after,contact,startTurn,petLost,summon,struck,broken,energy,singleSupport,soul};
+  return {limits,lostHP,healed,shielded,init,opening,stats,targets,slow,damage,before,after,contact,startTurn,petLost,summon,struck,broken,energy,singleSupport,soul,defDown};
 })();
 if(typeof module!=="undefined")module.exports=LightCones;

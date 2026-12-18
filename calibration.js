@@ -1,6 +1,10 @@
 (() => {
-  const items=JSON.parse($("calibrationData").textContent);
-  const index=new Map(items.map(x=>[x.id,x]));
+  const current=JSON.parse($("calibrationData").textContent);
+  const archive=JSON.parse($("archivedData").textContent).map(x=>({
+    ...x,group:"v0.2.0 归档",current:"【旧版口径】"+x.current,archived:true
+  }));
+  const index=new Map([...archive,...current].map(x=>[x.id,x]));
+  let items=current;
   const key="gridfight-calibration-4.7-v1";
   const fields={conditions:"复现条件与行动值",observed:"实测值或规则（含单位）",evidence:"证据出处／录像时间点",conclusion:"与模型的差异或结论"};
   const stages=["未填写","采集中","待复核","已复核"];
@@ -23,7 +27,13 @@
   const status=id=>records[id]?.status||stages[0];
   const level=["","优先实测","逐项复核","范围与来源"];
   const options=list=>list.map(x=>option(x,x,false)).join("");
-  $("calGroup").innerHTML='<option value="">全部分类</option>'+options([...new Set(items.map(x=>x.group))]);
+  function refreshArchive(){
+    const previous=$("calGroup").value;
+    items=current.concat(archive.filter(x=>Object.hasOwn(records,x.id) && index.get(x.id)===x));
+    $("calGroup").innerHTML='<option value="">全部分类</option>'+options([...new Set(items.map(x=>x.group))]);
+    $("calGroup").value=previous;
+  }
+  refreshArchive();
   $("calState").innerHTML='<option value="">全部进度</option>'+options(stages);
   function detail(){
     const x=index.get(selected);
@@ -40,7 +50,9 @@
     offset=Math.max(0,Math.min(offset,Math.ceil(matches.length/30)-1));
     const slice=matches.slice(offset*30,offset*30+30);
     if(!slice.some(x=>x.id===selected))selected=slice[0]?.id;
-    $("calCount").textContent="全部 "+items.length+" 项 · 已复核 "+items.filter(x=>status(x.id)==="已复核").length+" 项 · 筛选结果 "+matches.length+" 项";
+    const oldCount=items.length-current.length;
+    $("calCount").textContent="本版 "+current.length+" 项 · 已复核 "+current.filter(x=>status(x.id)==="已复核").length+" 项"+
+      (oldCount?" · 另有 v0.2.0 归档 "+oldCount+" 项":"")+" · 筛选结果 "+matches.length+" 项";
     $("calList").innerHTML=slice.map(x=>'<button data-cal="'+esc(x.id)+'" aria-pressed="'+(x.id===selected)+'"><small>'+esc(level[x.level]+" · "+status(x.id))+'</small>'+esc(x.title)+'</button>').join("");
     $("calPage").textContent=(matches.length?offset+1:0)+" / "+Math.ceil(matches.length/30);
     $("calPrev").disabled=!offset;$("calNext").disabled=(offset+1)*30>=matches.length;
@@ -70,7 +82,7 @@
       if(data.format!=="gridfight-calibration" || data.version!==1 || data.season!=="4.7")throw Error("请选择本赛季的校准记录 JSON。");
       const incoming=valid(data.records),clashes=Object.keys(incoming).filter(id=>records[id] && JSON.stringify(records[id])!==JSON.stringify(incoming[id]));
       if(clashes.length && !confirm("导入将替换 "+clashes.length+" 条已有填写。继续导入？"))return;
-      records={...records,...incoming};storageBlocked=false;save();list();
+      records={...records,...incoming};storageBlocked=false;save();refreshArchive();list();
     }catch(err){note("导入失败。"+err.message);}finally{e.target.value="";}
   };
   $("calMarkdown").onclick=()=>{

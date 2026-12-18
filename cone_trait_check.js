@@ -93,7 +93,7 @@ for(const cone of Object.values(db.cones)){
   b.cfg.dancers=[0,a];const auto=b.run({av:0});assert.equal(auto.dancers[1],a);assert.notEqual(auto.dancers[0],a);
 }
 {
-  const layers=require("../studio/raw/ExcelOutput/GridFightTraitLayer.json");
+  const layers=require("./trait_layers_test.json");
   const prop=rows=>Object.fromEntries(rows.map(r=>[r.PropertyType,r.Value.Value]));
   let n=0;
   for(const t of Object.values(db.traits))for(const tier of t.layers){

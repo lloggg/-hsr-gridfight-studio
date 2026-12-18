@@ -4,23 +4,32 @@ import base64
 import html
 import json
 from pathlib import Path
+from release_notes import render_notes
 
 ROOT=Path(__file__).resolve().parent
 
 def render(destination):
     catalog=json.loads((ROOT/"catalog.json").read_bytes())
+    catalog["targeting"]=json.loads((ROOT/"targeting.json").read_bytes())
+    catalog["encounters"]=json.loads((ROOT/"encounters.json").read_bytes())
+    catalog["enemyAudit"]=json.loads((ROOT/"enemy_coverage.json").read_bytes())
+    catalog["enemyAudit"]["sources"]=json.loads((ROOT/"enemy_sources.json").read_bytes())
     template=(ROOT/"studio.html").read_text(encoding="utf8")
+    season=(ROOT/"season.css").read_text(encoding="utf8").replace("__SEASON_ART__",base64.b64encode((ROOT/"season-art.webp").read_bytes()).decode("ascii"))
     def embedded(value):
         return json.dumps(value,ensure_ascii=False,separators=(",",":")).replace("<","\\u003c")
     assets={p.stem:"data:image/webp;base64,"+base64.b64encode(p.read_bytes()).decode("ascii")
             for p in sorted((ROOT/"portraits").glob("*.webp"))}
     assets.update({"gear"+p.stem:"data:image/webp;base64,"+base64.b64encode(p.read_bytes()).decode("ascii") for p in sorted((ROOT/"gear-icons").glob("*.webp"))})
-    content={"__WEBVIEW_LICENSE__":html.escape((ROOT/"desktop/WebView2-LICENSE.txt").read_text(encoding="utf8")),
+    assets.update({"enemy"+p.stem:"data:image/webp;base64,"+base64.b64encode(p.read_bytes()).decode("ascii") for p in sorted((ROOT/"enemy-icons").glob("*.webp"))})
+    content={"__RELEASE_NOTES__":render_notes(ROOT),
+             "__WEBVIEW_LICENSE__":html.escape((ROOT/"desktop/WebView2-LICENSE.txt").read_text(encoding="utf8")),
              "__CALIBRATION__":embedded(json.loads((ROOT/"calibration.json").read_bytes())),
+             "__ARCHIVED__":embedded(json.loads((ROOT/"calibration_v020_archive.json").read_bytes())),
              "/*__CALIBRATION_UI__*/":(ROOT/"calibration.js").read_text(encoding="utf8"),
-             "/*__CSS__*/":(ROOT/"studio.css").read_text(encoding="utf8"),
-             "/*__UI__*/":(ROOT/"ui.js").read_text(encoding="utf8"),
-             "/*__MODEL__*/":(ROOT/"lightcones.js").read_text(encoding="utf8")+"\n"+(ROOT/"investments.js").read_text(encoding="utf8")+"\n"+(ROOT/"front_traces.js").read_text(encoding="utf8")+"\n"+(ROOT/"model.js").read_text(encoding="utf8"),
+             "/*__CSS__*/":(ROOT/"studio.css").read_text(encoding="utf8")+"\n"+season+"\n"+(ROOT/"release_notes.css").read_text(encoding="utf8"),
+             "/*__UI__*/":(ROOT/"ui.js").read_text(encoding="utf8").replace("/*__ENCOUNTER_UI__*/","\n".join((ROOT/f).read_text(encoding="utf8") for f in ("enemy_formula_ui.js","encounter_ui.js"))).replace("/*__REPLAY_UI__*/",(ROOT/"replay_ui.js").read_text(encoding="utf8")),
+             "/*__MODEL__*/":"\n".join((ROOT/f).read_text(encoding="utf8") for f in ("lightcones.js","investments.js","turn_order.js","enemy_effects.js","enemy_pam.js","enemy_belobog.js","enemy_listeners.js","encounters.js","front_traces.js","techniques.js","supports47.js","model.js")),
              "/*__INVEST_UI__*/":(ROOT/"investment_ui.js").read_text(encoding="utf8"),
              "__MECHANISM_AUDIT__":embedded(json.loads((ROOT/"mechanism-audit.json").read_text(encoding="utf8"))),
              "__DATA__":embedded(catalog),
